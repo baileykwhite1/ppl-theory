@@ -1239,7 +1239,7 @@ function startQuiz(opt) {
   const pool = opt.pool || bank(opt.codes);
   const qs = pickLeastSeen(pool, Math.min(opt.n, pool.length)).map(prep);
   Q = { qs: qs, at: 0, ans: new Array(qs.length).fill(-1), mode: opt.mode, title: opt.title,
-        t0: Date.now(), codes: opt.codes, drill: !!opt.drill, typed: !!opt.typed, typedAns: {},
+        t0: Date.now(), codes: opt.codes, drill: !!opt.drill, typed: !!opt.typed, pick: {},
         opt: opt,     // kept so "Try again" restarts the same KIND of quiz, pool and all
         /* base and speed are what the answers were worth; banked is what actually
            went in after each question's previous best was taken off. */
@@ -1360,7 +1360,7 @@ function mistakePool() {
 }
 
 VIEWS.quizrun = function () {
-  if (Q.mode === 'timed') return timedRun();
+  if (Q.mode === 'timed' || richType(Q.qs[Q.at])) return richRun();
   const q = Q.qs[Q.at], n = Q.qs.length;
   const chosen = Q.ans[Q.at];
   const reveal = Q.mode === 'practice' && chosen >= 0;
@@ -1505,11 +1505,29 @@ function fx(cls, txt) {
   el.classList.remove('go'); void el.offsetWidth; el.classList.add('go');
 }
 
-function timedRun() {
+/** Which questions need the rich renderer rather than the plain options list. */
+const richType = q => !!(q.diag || (Q.typed && numOf(q)));
+
+/**
+ * One renderer for all three ways of answering, with the clock optional.
+ *
+ * Timed mode gets the countdown and the self-advancing Next. Practice and exam
+ * get neither, but still need this path, because a tap-the-diagram or
+ * type-the-answer question has nothing for the plain options list to draw — which
+ * is how a diagram miss used to vanish inside Drill my mistakes.
+ *
+ * It never re-renders on answering (that would restart the clock), so what was
+ * chosen is kept in Q.pick and repainted when you come back to the question.
+ */
+function richRun() {
   const q = Q.qs[Q.at], n = Q.qs.length, secs = timeFor(q);
+  const timed = Q.mode === 'timed';
   const dq = q.diag || null;                       // tap a region of a drawing
   const num = !dq && Q.typed ? numOf(q) : null;    // or type the number
-  QT.locked = false;
+  const pick = Q.pick[Q.at];
+  const done = pick !== undefined;                 // revisiting one already answered
+  QT.locked = done;
+
   navbar(Q.title, `<button id="qQuit" style="color:var(--blue)">End</button>`);
   $('#qQuit').onclick = () => {
     /* Hold the clock while the sheet is up — it would be unfair to run it behind a
@@ -1527,14 +1545,14 @@ function timedRun() {
     <div class="qmeta"><span>Question ${Q.at + 1} of ${n}</span>
       <span style="color:var(--${META[q.code].c})">${esc(byCode[q.code].name)}</span></div>
     <div class="pbar"><i style="width:${Q.at / n * 100}%"></i></div>
-    <div class="trow" id="trow">
+    ${timed && !done ? `<div class="trow" id="trow">
       <div class="tring"><svg viewBox="0 0 36 36" aria-hidden="true">
         <circle class="tbg" cx="18" cy="18" r="15.9"/>
         <circle class="tfg" cx="18" cy="18" r="15.9" stroke-dashoffset="0"/></svg>
         <b id="tnum">${secs}</b></div>
       <div class="tbar"><i id="tfill" style="width:100%"></i></div>
       <span class="tlbl" id="tlbl">+${POINTS.speedMax} bonus</span>
-    </div>
+    </div>` : ''}
     <div class="qtext">${dq ? q.q : esc(q.q)}</div>
     ${dq ? diagMarkup(dq)
       : num ? typedPad(num)
@@ -1544,19 +1562,37 @@ function timedRun() {
     <div id="after"></div>
   </div>`);
 
-  html(`<div class="qfoot">
-    <button class="btn auto" id="qNext" disabled><i class="autofill"></i>
-      <span>${Q.at === n - 1 ? 'Finish' : 'Next'}</span></button>
-    <div class="thint" id="thint">${dq
-      ? 'Tap the drawing'
+  const btns = [];
+  // going back is only barred while a clock is running, where it would be free money
+  if (!timed && Q.at > 0) btns.push('<button class="btn grey" id="qPrev">&#8249; Back</button>');
+  btns.push(`<button class="btn${timed ? ' auto' : ''}" id="qNext"${timed && !done ? ' disabled' : ''}>`
+    + `${timed ? '<i class="autofill"></i>' : ''}<span>${Q.at === n - 1 ? 'Finish' : 'Next'}</span></button>`);
+  html(`<div class="qfoot"><div class="brow">${btns.join('')}</div>
+    <div class="thint" id="thint">${done ? ''
+      : dq ? 'Tap the drawing'
       : num ? 'No options — type it'
-      : 'No going back — your answer locks'}</div></div>`);
+      : timed ? 'No going back — your answer locks'
+      : 'Pick an answer'}</div></div>`);
 
-  if (dq) diagSetup(dq, secs);
-  else if (num) bindTypedPad(secs);
-  else bind('[data-o]', e => timedAnswer(+e.currentTarget.dataset.o, secs));
-  $('#qNext').onclick = timedNext;
-  qtStart(secs);
+  if (dq) diagSetup(dq, secs, done);
+  else if (num) bindTypedPad(secs, done);
+  else if (!done) bind('[data-o]', e => answerPicked(+e.currentTarget.dataset.o, secs));
+  if ($('#qPrev')) $('#qPrev').onclick = () => { qtClear(); Q.at--; render(); };
+  $('#qNext').onclick = richNext;
+
+  if (done) repaintAnswered(q, dq, num, pick);
+  else if (timed) qtStart(secs);
+}
+
+/** Put a revisited question back the way it was left. */
+function repaintAnswered(q, dq, num, pick) {
+  if (dq) paintDiag(dq, pick);
+  else if (num) paintTyped(num, pick, parseFloat(String(pick).replace(/,/g, '')) === num.v);
+  else paintOpts(q, pick);
+  const ok = Q.ans[Q.at] === q.c, blank = pick === -1 || pick === '';
+  $('#after').innerHTML = `<div class="why"><b>${blank ? 'Time&rsquo;s up.'
+    : ok ? 'Correct.' : 'Not quite.'}</b> ${q.why}
+    ${q.ref ? `<span class="ref">${esc(q.ref)}</span>` : ''}</div>`;
 }
 
 function qtStart(secs, remainMs) {
@@ -1585,35 +1621,38 @@ function qtStart(secs, remainMs) {
       qtStop();
       // whichever way this question is being asked, the clock ends it
       const cur = Q.qs[Q.at];
-      if (cur.diag) timedTap(null, secs);
-      else if (Q.typed && numOf(cur)) timedTyped(null, secs);
-      else timedAnswer(-1, secs);
+      if (cur.diag) answerTapped(null, secs);
+      else if (Q.typed && numOf(cur)) answerTyped(null, secs);
+      else answerPicked(-1, secs);
     }
   };
   tick();
   QT.t = setInterval(tick, 100);
 }
 
+function paintOpts(q, picked) {
+  document.querySelectorAll('.opt').forEach(b => {
+    const i = +b.dataset.o;
+    b.disabled = true;
+    if (i === q.c) b.classList.add('ok');
+    else if (i === picked) b.classList.add('no');
+    else b.classList.add('faded');
+  });
+}
 /** picked is -1 when the clock ran out. */
-function timedAnswer(picked, secs) {
+function answerPicked(picked, secs) {
   if (QT.locked) return;
   const q = Q.qs[Q.at], ok = picked === q.c;
   Q.ans[Q.at] = picked;
-  timedSettle(ok, picked < 0, secs, () => {
-    document.querySelectorAll('.opt').forEach(b => {
-      const i = +b.dataset.o;
-      b.disabled = true;
-      if (i === q.c) b.classList.add('ok');
-      else if (i === picked) b.classList.add('no');
-      else b.classList.add('faded');
-    });
-  });
+  Q.pick[Q.at] = picked;
+  settleAnswer(ok, picked < 0, secs, () => paintOpts(q, picked));
 }
 
 /** Everything that happens once an answer is in, however it was given. */
-function timedSettle(ok, timedOut, secs, paint) {
+function settleAnswer(ok, timedOut, secs, paint) {
+  const timed = Q.mode === 'timed';
   QT.locked = true;
-  const left = qtLeft();
+  const left = timed ? qtLeft() : null;   // no clock, no speed bonus
   qtStop();
   const q = Q.qs[Q.at];
   const a = awardQuestion(q, ok, left, secs);
@@ -1631,12 +1670,13 @@ function timedSettle(ok, timedOut, secs, paint) {
   fx('qburst', ok ? '✅' : timedOut ? '⏱️' : '❌');
   if (a.gain) fx('pfly', '+' + a.gain);
   $('#thint').innerHTML = a.gain
-    ? `+${POINTS.perCorrect} correct${a.speed ? ' &middot; +' + a.speed + ' speed' : ' &middot; no speed bonus'}`
+    ? `+${POINTS.perCorrect} correct${timed
+        ? (a.speed ? ' &middot; +' + a.speed + ' speed' : ' &middot; no speed bonus') : ''}`
     : ok ? `You have already banked ${a.had} on this one — beat that to earn more`
          : 'No points for this one';
   $('#qNext').disabled = false;
   save();
-  qtStartAuto();
+  if (timed) qtStartAuto();
 }
 
 /* ---------- type the answer ----------
@@ -1663,7 +1703,8 @@ function typedPad(n) {
         <button class="go" data-k="go" disabled>Check</button>
       </div></div>`;
 }
-function bindTypedPad(secs) {
+function bindTypedPad(secs, done) {
+  if (done) return;
   let buf = '';
   const v = $('#numv'), go = document.querySelector('[data-k="go"]');
   const paint = () => {
@@ -1675,7 +1716,7 @@ function bindTypedPad(secs) {
     if (QT.locked) return;
     const k = e.currentTarget.dataset.k;
     if (k === 'del') buf = buf.slice(0, -1);
-    else if (k === 'go') return timedTyped(buf, secs);
+    else if (k === 'go') return answerTyped(buf, secs);
     else if (k === '.') { if (buf.indexOf('.') < 0 && buf) buf += '.'; }   // one point, not leading
     else if (buf.length < 6) buf += k;
     paint();
@@ -1694,7 +1735,7 @@ function diagMarkup(d) {
   return `<div class="qdg" id="qdg">${src.svg}<div class="swipe">Swipe the drawing sideways to see all of it.</div></div>`;
 }
 /** Hide the giveaway text, lay the tappable regions over the drawing. */
-function diagSetup(d, secs) {
+function diagSetup(d, secs, done) {
   const wrap = $('#qdg'), svg = wrap.querySelector('svg');
   if (!svg) return;
   svg.querySelectorAll('text').forEach(t => {
@@ -1709,48 +1750,51 @@ function diagSetup(d, secs) {
     el.setAttribute('width', r.w); el.setAttribute('height', r.h);
     el.setAttribute('rx', '10');
     el.dataset.h = r.id;
-    el.addEventListener('click', () => timedTap(r.id, secs));
+    if (!done) el.addEventListener('click', () => answerTapped(r.id, secs));
     svg.appendChild(el);
   });
 }
+function paintDiag(d, id) {
+  const wrap = $('#qdg'); if (!wrap) return;
+  wrap.classList.add('done');
+  wrap.querySelectorAll('.hot').forEach(h => {
+    if (h.dataset.h === d.c) h.classList.add('ok');
+    else if (h.dataset.h === id) h.classList.add('no');
+  });
+}
 /** id is null when the clock ran out. */
-function timedTap(id, secs) {
+function answerTapped(id, secs) {
   if (QT.locked) return;
   const q = Q.qs[Q.at], d = q.diag, ok = id === d.c;
   Q.ans[Q.at] = ok ? q.c : -1;
-  timedSettle(ok, id == null, secs, () => {
-    const wrap = $('#qdg');
-    wrap.classList.add('done');
-    wrap.querySelectorAll('.hot').forEach(h => {
-      if (h.dataset.h === d.c) h.classList.add('ok');
-      else if (h.dataset.h === id) h.classList.add('no');
-    });
-  });
+  Q.pick[Q.at] = id === null ? -1 : id;
+  settleAnswer(ok, id == null, secs, () => paintDiag(d, id));
 }
 
+function paintTyped(n, raw, ok) {
+  const v = $('#numv'); if (!v) return;
+  const blank = raw === -1 || raw === '' || raw == null;
+  v.textContent = blank ? '—' : raw;
+  v.classList.remove('ghost');
+  v.classList.add(ok ? 'ok' : 'no');
+  const u = $('#numu');
+  if (!ok && u) {
+    u.style.color = 'var(--green)';
+    u.textContent = `Answer: ${n.v}${n.unit ? ' ' + n.unit : ''}`;
+  }
+  document.querySelectorAll('#pad button').forEach(b => { b.disabled = true; });
+}
 /** raw is null when the clock ran out. */
-function timedTyped(raw, secs) {
+function answerTyped(raw, secs) {
   if (QT.locked) return;
   const q = Q.qs[Q.at], n = numOf(q), timedOut = raw == null || raw === '';
   const val = timedOut ? null : parseFloat(String(raw).replace(/,/g, ''));
   const ok = !timedOut && val === n.v;
-  Q.typedAns = Q.typedAns || {};
-  Q.typedAns[Q.at] = timedOut ? null : raw;
+  Q.pick[Q.at] = timedOut ? -1 : raw;
   /* Kept in the same shape the rest of the app reads, so scoring, the wrong-answer
      pile and the review screen all keep working. */
   Q.ans[Q.at] = ok ? q.c : -1;
-  timedSettle(ok, timedOut, secs, () => {
-    const v = $('#numv');
-    v.textContent = timedOut ? '—' : raw;
-    v.classList.remove('ghost');
-    v.classList.add(ok ? 'ok' : 'no');
-    const u = $('#numu');
-    if (!ok && u) {
-      u.style.color = 'var(--green)';
-      u.textContent = `Answer: ${n.v}${n.unit ? ' ' + n.unit : ''}`;
-    }
-    document.querySelectorAll('#pad button').forEach(b => { b.disabled = true; });
-  });
+  settleAnswer(ok, timedOut, secs, () => paintTyped(n, timedOut ? -1 : raw, ok));
 }
 
 function qtStartAuto() {
@@ -1764,7 +1808,7 @@ function qtStartAuto() {
     const left = Math.max(0, (QT.autoEnd - Date.now()) / 1000);
     lbl.textContent = base + ' · ' + Math.ceil(left);
     bar.style.width = ((1 - left / AUTO_NEXT) * 100) + '%';
-    if (left <= 0) { qtStopAuto(); timedNext(); }
+    if (left <= 0) { qtStopAuto(); richNext(); }
   };
   paint();
   QT.auto = setInterval(paint, 100);
@@ -1784,7 +1828,7 @@ document.addEventListener('pointerdown', e => {
   qtCancelAuto();
 }, true);
 
-function timedNext() {
+function richNext() {
   qtClear();
   if (Q.at === Q.qs.length - 1) return finishQuiz();
   Q.at++;
@@ -1925,7 +1969,8 @@ VIEWS.quizreview = function (p) {
           <span class="lt">${'ABCD'[j]}</span><span>${esc(o)}</span></div>`).join('')}
       <div class="why"><b>${
         q.diag ? (a === q.c ? 'You were right.' : 'You pointed at the wrong one.')
-        : Q.typedAns && Q.typedAns[i] != null && a !== q.c ? 'You typed ' + esc(Q.typedAns[i]) + '.'
+        : Q.typed && numOf(q) && Q.pick[i] !== undefined && a !== q.c
+          ? (Q.pick[i] === -1 ? 'Time ran out.' : 'You typed ' + esc(Q.pick[i]) + '.')
         : a === q.c ? 'You were right.'
         : a < 0 ? 'Left blank.'
         : 'You chose ' + 'ABCD'[a] + '.'}</b>
