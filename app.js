@@ -1349,13 +1349,13 @@ function pickDue(pool, n) {
 }
 
 function startQuiz(opt) {
-  const pool = opt.pool || bank(opt.codes);
+  const pool = opt.poolFn ? opt.poolFn() : (opt.pool || bank(opt.codes));
   const qs = pickDue(pool, Math.min(opt.n, pool.length)).map(prep);
   Q = { qs: qs, at: 0, ans: new Array(qs.length).fill(-1), mode: opt.mode, title: opt.title,
         t0: Date.now(), codes: opt.codes, drill: !!opt.drill, typed: !!opt.typed, pick: {},
         /* captured BEFORE this attempt reschedules anything: which of these were
            new or overdue, and so count as evidence rather than recall */
-        fresh: qs.map(q => qState(qKey(q)) !== 'held'),
+        fresh: qs.map(q => (q.work || q.metar) ? true : qState(qKey(q)) !== 'held'),
         shown: {},
         opt: opt,     // kept so "Try again" restarts the same KIND of quiz, pool and all
         /* base and speed are what the answers were worth; banked is what actually
@@ -1444,13 +1444,14 @@ VIEWS.quiz = function () {
   };
   $('#tWork').onclick = () => {
     const pool = workPool();
-    startQuiz({ codes: [...new Set(pool.map(q => q.code))], pool: pool,
+    // a factory, so Try again generates fresh numbers rather than replaying these
+    startQuiz({ codes: [...new Set(pool.map(q => q.code))], poolFn: workPool,
                 n: pool.length, mode: 'practice', title: 'Work it out' });
   };
   $('#tMetar').onclick = () => {
     const pool = metarPool();
     if (!pool.length) { alertish('No report to decode just now — try again when you are online.'); return; }
-    startQuiz({ codes: ['050'], pool: pool, n: pool.length, mode: 'practice', title: 'Decode a METAR' });
+    startQuiz({ codes: ['050'], poolFn: metarPool, n: pool.length, mode: 'practice', title: 'Decode a METAR' });
   };
 
   html('<h2 class="sec">Single-subject mock</h2><div class="grp">' + SUBJECTS.map(s => {
@@ -1487,7 +1488,8 @@ function startBalanced(per, mode, title) {
   /* Goes through startQuiz rather than building Q itself. It used to build its
      own, which meant every field added to Q since was missing here and the view
      threw on the first render. One constructor, one place to keep in step. */
-  startQuiz({ codes: SUBJECTS.map(s => s.code), pool: shuffle(qs),
+  startQuiz({ codes: SUBJECTS.map(s => s.code),
+              poolFn: () => { let r = []; SUBJECTS.forEach(x => { r = r.concat(pickDue(bank([x.code]), per)); }); return shuffle(r); },
               n: qs.length, mode: mode, title: title });
 }
 
@@ -1571,6 +1573,10 @@ function finishQuiz() {
      mistakes with questions you had not been asked. */
   Q.qs.forEach((q, i) => {
     if (!Q.shown[i]) return;
+    /* A worked problem or a METAR group is regenerated with new numbers every
+       time, so it has no identity to schedule and no business in the
+       wrong-answer pile, which only serves questions the drill can find. */
+    if (q.work || q.metar) return;
     const k = qKey(q), ok = Q.ans[i] === q.c;
     S.seen[k] = (S.seen[k] || 0) + 1;
     if (ok) { if (S.wrong[k]) { S.wrong[k]--; if (!S.wrong[k]) delete S.wrong[k]; } }
@@ -1583,7 +1589,9 @@ function finishQuiz() {
   Q.secs = Math.round((Date.now() - Q.t0) / 1000);
   S.hist.unshift({ t: Q.title, n: Q.qs.length, c: correct, p: Q.pct, d: Date.now() });
   S.hist = S.hist.slice(0, 40);
-  if (Q.codes.length === 1) {
+  // only a quiz drawn from the whole bank is a mock of that subject
+  const wholeBank = !(Q.opt && (Q.opt.pool || Q.opt.poolFn));
+  if (Q.codes.length === 1 && wholeBank) {
     const c = Q.codes[0];
     if (S.best[c] == null || Q.pct > S.best[c]) S.best[c] = Q.pct;
   }
@@ -1603,7 +1611,7 @@ function finishQuiz() {
   const pass = Q.pct >= PASS_MARK;
   /* Only a quiz drawn from a subject's whole bank can claim its pass bonus. A
      hand-picked pool of twelve easy ones is not a mock of that subject. */
-  Q.award.pass = (pass && Q.codes.length === 1 && !(Q.opt && Q.opt.pool))
+  Q.award.pass = (pass && Q.codes.length === 1 && wholeBank)
     ? awardPass(Q.codes[0], Q.qs.length) : 0;
   Q.award.total = Q.award.banked + Q.award.pass;
   /* What the answers were worth less what was banked: points you had already
@@ -1737,7 +1745,12 @@ function richRun() {
   if ($('#qPrev')) $('#qPrev').onclick = () => { qtClear(); Q.at--; render(); };
   /* Opening the tool pushes a view; Back returns here and re-renders. The numbers
      survive because they were generated once, into Q.qs, not on every render. */
-  if ($('#qTool')) $('#qTool').onclick = () => { qtClear(); go(q.work.tool); };
+  if ($('#qTool')) $('#qTool').onclick = () => {
+    qtClear();
+    // put the tool on THIS problem, or it opens on whatever it showed last
+    if (q.setup) q.setup();
+    go(q.work.tool);
+  };
   $('#qNext').onclick = richNext;
 
   if (done) repaintAnswered(q, dq, num, pick);
@@ -1896,6 +1909,24 @@ function bindTypedPad(secs, done) {
 
    The key is the TEMPLATE, not the variant: a fresh set of numbers each time would
    otherwise be a fresh question with a fresh 20 points, forever. */
+/* The tool views only initialise their state when it is null, so a setup that
+   assigned a bare object would leave every other default missing and the view
+   would throw reaching for one. These merge over the same defaults the views use. */
+function crpInit(over) {
+  CRP = Object.assign({ rot: 0, task: 'tsd', v: {}, said: '', pa: null, oat: null, side: 'comp' },
+                      CRP || {}, over);
+}
+function chInit(over) {
+  CH = Object.assign({ i: 0, rot: 0, cx: 0, cy: 0, placed: false, v: {}, said: '', tab: 'plot' },
+                     CH || {}, over);
+}
+function shInit(over) {
+  SH = Object.assign({ tab: 'mb', m: { bem: 700, front: 160, rear: 0, bag: 10 },
+                       litres: 120, burn: 60, fuelArm: 2.41,
+                       p: { oat: 20, elev: 500, mass: 1000, wind: 0, surf: 'paved', slope: 0, kind: 'to' } },
+                     SH || {}, over);
+}
+
 const rpick = a => a[Math.floor(Math.random() * a.length)];
 const round = (v, d) => Math.round(v * Math.pow(10, d)) / Math.pow(10, d);
 
@@ -1904,7 +1935,8 @@ const WORK = [
     gen: () => {
       const spd = rpick([85, 90, 95, 100, 110, 120]), dist = rpick([24, 30, 36, 45, 52, 60]);
       const mins = CRP_TASKS.find(t => t.k === 'tsd').solve({ spd: spd, dist: dist }).mins;
-      return { q: `Groundspeed ${spd} kt, leg distance ${dist} NM. How long does the leg take?`,
+      return { setup: () => crpInit({ side: 'comp', task: 'tsd', v: {}, said: '' }),
+        q: `Groundspeed ${spd} kt, leg distance ${dist} NM. How long does the leg take?`,
         v: round(mins, 1), unit: 'min', tol: 0.6,
         why: `${dist} NM at ${spd} kt: ${dist} &times; 60 &divide; ${spd} = <b>${round(mins, 1)} min</b>. `
            + 'On the CRP-1, speed on the outer against the 60 index.' };
@@ -1913,7 +1945,8 @@ const WORK = [
     gen: () => {
       const rate = rpick([22, 25, 28, 30, 34]), mins = rpick([40, 50, 65, 75, 90]);
       const qty = CRP_TASKS.find(t => t.k === 'fuel').solve({ rate: rate, mins: mins }).qty;
-      return { q: `Fuel flow ${rate} litres an hour, airborne ${mins} minutes. How much fuel is used?`,
+      return { setup: () => crpInit({ side: 'comp', task: 'fuel', v: {}, said: '' }),
+        q: `Fuel flow ${rate} litres an hour, airborne ${mins} minutes. How much fuel is used?`,
         v: round(qty, 1), unit: 'litres', tol: 0.8,
         why: `${rate} l/h for ${mins} min: ${rate} &times; ${mins} &divide; 60 = <b>${round(qty, 1)} litres</b>. `
            + 'Same setting as time and distance — flow on the outer against the 60 index.' };
@@ -1923,7 +1956,8 @@ const WORK = [
       const ras = rpick([90, 100, 110, 120]), pa = rpick([3000, 4000, 5000, 6000]),
             oat = rpick([-5, 0, 5, 10, 15]);
       const tas = CRP_TASKS.find(t => t.k === 'tas').solve({ ras: ras, pa: pa, oat: oat }).tas;
-      return { q: `RAS ${ras} kt at a pressure altitude of ${pa.toLocaleString()} ft, air temperature ${oat}&deg;C. What is the TAS?`,
+      return { setup: () => crpInit({ side: 'comp', task: 'tas', v: {}, said: '' }),
+        q: `RAS ${ras} kt at a pressure altitude of ${pa.toLocaleString()} ft, air temperature ${oat}&deg;C. What is the TAS?`,
         v: Math.round(tas), unit: 'kt', tol: 2,
         why: `<b>${Math.round(tas)} kt.</b> In the airspeed window, set ${pa.toLocaleString()} ft against `
            + `${oat}\u00b0C, then read TAS on the outer against RAS on the inner.` };
@@ -1933,7 +1967,8 @@ const WORK = [
   { id: 'wind-hdg', code: '060', tool: 'crp', label: 'the navigation computer',
     gen: () => {
       const w = windCase();
-      return { q: `Wind ${pad(w.dir, 3)}/${w.spd}, TAS ${w.tas} kt, required track ${pad(w.trk, 3)}&deg;. `
+      return { setup: () => crpInit({ side: 'wind', v: {}, said: '' }),
+        q: `Wind ${pad(w.dir, 3)}/${w.spd}, TAS ${w.tas} kt, required track ${pad(w.trk, 3)}&deg;. `
            + 'What heading do you steer?',
         v: w.hdg, unit: '\u00b0', tol: 2, mod360: true,
         why: `The wind pushes you ${w.wca > 0 ? 'left' : 'right'}, so you correct `
@@ -1944,7 +1979,8 @@ const WORK = [
   { id: 'wind-gs', code: '060', tool: 'crp', label: 'the navigation computer',
     gen: () => {
       const w = windCase();
-      return { q: `Wind ${pad(w.dir, 3)}/${w.spd}, TAS ${w.tas} kt, required track ${pad(w.trk, 3)}&deg;. `
+      return { setup: () => crpInit({ side: 'wind', v: {}, said: '' }),
+        q: `Wind ${pad(w.dir, 3)}/${w.spd}, TAS ${w.tas} kt, required track ${pad(w.trk, 3)}&deg;. `
            + 'What is the groundspeed?',
         v: w.gs, unit: 'kt', tol: 3,
         why: `<b>${w.gs} kt.</b> With the wind mark set and the grid under it, groundspeed reads off `
@@ -1952,29 +1988,35 @@ const WORK = [
     } },
   { id: 'chart-trk', code: '060', tool: 'chart', label: 'the chart',
     gen: () => {
-      const leg = rpick(CH_LEGS), A = afByCode(leg[0]), B = afByCode(leg[1]);
+      const li = Math.floor(Math.random() * CH_LEGS.length), leg = CH_LEGS[li];
+      const A = afByCode(leg[0]), B = afByCode(leg[1]);
       if (!A || !B) return null;
       const a = [A[3], A[4]], b = [B[3], B[4]];
       const t = chartTrack(a, b, (a[1] + b[1]) / 2);
-      return { q: `Measure the <b>true track</b> from ${esc(A[0])} (${esc(A[1])}) to ${esc(B[0])} (${esc(B[1])}).`,
-        v: Math.round(t), unit: '\u00b0 true', tol: 4, mod360: true,
+      return { setup: () => chInit({ i: li, v: {}, said: '', tab: 'plot' }),
+        q: `Measure the <b>true track</b> from ${esc(A[0])} (${esc(A[1])}) to ${esc(B[0])} (${esc(B[1])}).`,
+        // the same tolerance the chart tool itself accepts, at the same meridian
+        v: Math.round(t), unit: '\u00b0 true', tol: 3, mod360: true,
         why: `<b>${pad(Math.round(t), 3)}\u00b0 true</b>, measured at the mid-point meridian. `
            + 'The meridians converge, so where you measure it matters.' };
     } },
   { id: 'chart-dist', code: '060', tool: 'chart', label: 'the chart',
     gen: () => {
-      const leg = rpick(CH_LEGS), A = afByCode(leg[0]), B = afByCode(leg[1]);
+      const li = Math.floor(Math.random() * CH_LEGS.length), leg = CH_LEGS[li];
+      const A = afByCode(leg[0]), B = afByCode(leg[1]);
       if (!A || !B) return null;
       const nm = haversineNM([A[3], A[4]], [B[3], B[4]]);
-      return { q: `How far is it from ${esc(A[0])} (${esc(A[1])}) to ${esc(B[0])} (${esc(B[1])})?`,
-        v: Math.round(nm), unit: 'NM', tol: 3,
+      return { setup: () => chInit({ i: li, v: {}, said: '', tab: 'plot' }),
+        q: `How far is it from ${esc(A[0])} (${esc(A[1])}) to ${esc(B[0])} (${esc(B[1])})?`,
+        v: Math.round(nm), unit: 'NM', tol: Math.max(2, nm * 0.04),
         why: `<b>${Math.round(nm)} NM</b> great-circle. On the 1:500,000 you would step it off `
            + 'along the scale, or use the latitude scale at the side — one minute of latitude is one NM.' };
     } },
   { id: 'mb-mass', code: '030', tool: 'sheets', label: 'the loading sheet',
     gen: () => {
       const c = loadCase();
-      return { q: `${c.text} What is the take-off mass?`,
+      return { setup: () => c.load(),
+        q: `${c.text} What is the take-off mass?`,
         v: Math.round(c.m), unit: 'kg', tol: 1.5,
         why: `<b>${Math.round(c.m)} kg.</b> ${c.fuelKg} kg of fuel (${c.litres} litres at `
            + `${AVGAS_KG_L} kg/litre) on top of ${c.dry} kg. MTOM is ${SH_ENV.mtom} kg.` };
@@ -1982,7 +2024,8 @@ const WORK = [
   { id: 'mb-cg', code: '030', tool: 'sheets', label: 'the loading sheet',
     gen: () => {
       const c = loadCase();
-      return { q: `${c.text} Where is the centre of gravity at take-off?`,
+      return { setup: () => c.load(),
+        q: `${c.text} Where is the centre of gravity at take-off?`,
         v: round(c.cg, 2), unit: 'm aft of datum', tol: 0.03,
         why: `<b>${round(c.cg, 2)} m.</b> Total moment ${round(c.mom, 1)} kg&middot;m divided by `
            + `${Math.round(c.m)} kg. The aft limit is ${SH_ENV.aft} m.` };
@@ -2012,7 +2055,9 @@ function loadCase() {
   return { text: `Basic empty mass ${bem} kg at ${arms.bem} m, pilot and front passenger ${front} kg `
         + `at ${arms.front} m, rear seats ${rear} kg at ${arms.rear} m, baggage ${bag} kg at `
         + `${arms.bag} m, and ${litres} litres of fuel at 2.41 m.`,
-    m: m, mom: mom, cg: mom / m, fuelKg: fuelKg, litres: litres, dry: bem + front + rear + bag };
+    m: m, mom: mom, cg: mom / m, fuelKg: fuelKg, litres: litres, dry: bem + front + rear + bag,
+    load: () => shInit({ tab: 'mb', m: { bem: bem, front: front, rear: rear, bag: bag },
+                         litres: litres, fuelArm: 2.41 }) };
 }
 
 /** One question per template, numbers generated once so the tool trip is stable. */
@@ -2021,7 +2066,7 @@ function workPool() {
   WORK.forEach(t => {
     const g = t.gen();
     if (!g) return;
-    out.push({ code: t.code, i: 'w' + t.id, work: t, opts: [], c: 0,
+    out.push({ code: t.code, i: 'w' + t.id, work: t, opts: [], c: 0, setup: g.setup,
                q: g.q, why: g.why, ref: 'Worked on ' + t.label,
                num: { v: g.v, unit: g.unit, tol: g.tol, mod360: !!g.mod360 } });
   });
@@ -2117,10 +2162,11 @@ function metarPool() {
     add('wspd', 'What is the wind speed, in knots?', d.wind.spd, 'kt',
       `<b>${d.wind.spd} kt</b>${d.wind.gust ? `, gusting ${d.wind.gust} kt — the G group` : ''}.`);
   }
-  if (d.vis != null && !d.cavok) {
+  // 9999 is a code for "ten kilometres or more", not a distance, so it is not asked as one
+  if (d.vis != null && !d.cavok && d.vis < 9999) {
     add('vis', 'What is the visibility, in metres?', d.vis, 'm',
-      d.vis >= 9999 ? '<b>9999</b> means ten kilometres or more, not 9,999 metres exactly.'
-                    : `<b>${d.vis.toLocaleString()} m</b>, reported in metres.`);
+      `<b>${d.vis.toLocaleString()} m</b>, reported in metres. 9999 would have meant ten `
+      + 'kilometres or more rather than a distance.');
   }
   if (d.cloud && typeof d.cloud === 'object') {
     add('cld', 'What is the base of the lowest cloud layer, in feet?', d.cloud.ft, 'ft',
