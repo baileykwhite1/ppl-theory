@@ -188,7 +188,11 @@ const PKEY = 'ppl-profiles';
 const dataKey = id => 'ppl-v2:' + id;
 const blank = () => ({ lo: {}, subj: {}, read: {}, srs: {}, hist: [], d1: '', d2: '',
   newToday: {}, best: {}, stage: '', field: '', wx: '', planId: 'blocks', customOrder: null,
-  wrong: {}, seen: {}, flights: [] });
+  wrong: {}, seen: {}, flights: [],
+  /* progress layer — see POINTS below. pts is per-day so the week chart and the
+     leaderboard-free streak can both be read off it; days is kept separately because
+     a day you studied but earned nothing is still a day you studied. */
+  pts: {}, days: {}, qbest: {}, badges: {}, passBonus: {}, fast: 0 });
 
 let P;   // { list: [{id, name}], active: id, theme }
 let S;   // the active profile's progress
@@ -389,6 +393,160 @@ function ring(pct, size, col, w) {
   </svg>`;
 }
 const shuffle = a => { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1));[a[i], a[j]] = [a[j], a[i]]; } return a; };
+
+/* ======================= points, levels, streak =======================
+   A progress layer that sits BESIDE the course-progress ring, never inside it.
+   The ring is weighted on evidence — articles read, questions currently answered
+   right. Points reward activity, and activity is not knowledge, so the two are
+   kept apart on purpose.
+
+   The anti-farming rule is the whole design. Questions are drawn at random from a
+   bank of 486, so "first attempt only" (which is what a fixed-quiz app can say)
+   would make a ten-question quiz an infinite tap. Instead every question remembers
+   the best it has ever paid, and a re-answer banks only the improvement. */
+
+const POINTS = { perCorrect: 10, speedMax: 10, speedGrace: 5, speedWindow: 0.5,
+                 passBonus: 50, passMinQ: 12, perCard: 3 };
+
+const LEVELS = [
+  { min: 0,    name: 'Trial Lesson',             blurb: 'Everyone starts here.' },
+  { min: 150,  name: 'First Lesson',             blurb: 'You have the controls.' },
+  { min: 400,  name: 'Circuits',                 blurb: 'Round and round until it is second nature.' },
+  { min: 750,  name: 'First Solo',               blurb: 'The seat beside you is empty.' },
+  { min: 1250, name: 'Solo Circuits',            blurb: 'Consolidating, on your own.' },
+  { min: 2000, name: 'Navigation',               blurb: 'Away from the circuit and across country.' },
+  { min: 3000, name: 'Solo Cross-Country',       blurb: 'Your own flight plan, your own decisions.' },
+  { min: 4200, name: 'Qualifying Cross-Country', blurb: '150 NM, two away landings.' },
+  { min: 5700, name: 'Skill Test',               blurb: 'Everything, on one flight.' },
+  { min: 7500, name: 'Licence Issued',           blurb: 'Nine exams and a skill test behind you.' }
+];
+
+/* 486 questions at 20 each, plus nine 50-point passes, is 10,170 if every single
+   one is answered correctly and instantly. Realistically nearer 7,700, which is
+   why the top rung sits at 7,500 and flashcards carry you over it. */
+const totalPts = () => Object.keys(S.pts).reduce((a, k) => a + (S.pts[k] || 0), 0);
+
+function levelOf(p) {
+  let i = 0;
+  LEVELS.forEach((l, n) => { if (p >= l.min) i = n; });
+  return { level: LEVELS[i], next: LEVELS[i + 1] || null, i: i };
+}
+
+/** Points into today's bucket. Everything that pays goes through here. */
+function bankPts(n) {
+  if (!n) return 0;
+  const k = todayKey();
+  S.pts[k] = (S.pts[k] || 0) + n;
+  return n;
+}
+/** A day you did something, whether or not it paid. The streak counts these. */
+function markDay() { S.days[todayKey()] = 1; }
+
+const dayKey = t => new Date(t).toISOString().slice(0, 10);
+
+/** Consecutive days up to today (or yesterday, so an unstudied today is not a break). */
+function streak() {
+  let n = 0, t = today();
+  if (!S.days[dayKey(t)]) t -= DAY;          // today still to come — count back from yesterday
+  while (S.days[dayKey(t)]) { n++; t -= DAY; }
+  return n;
+}
+
+/** Points for the last 7 days, oldest first, for the home chart. */
+function weekPts() {
+  const out = [], t = today();
+  for (let i = 6; i >= 0; i--) {
+    const d = t - i * DAY;
+    out.push({ d: d, p: S.pts[dayKey(d)] || 0 });
+  }
+  return out;
+}
+
+/* Full bonus inside the grace, then falling away steeply to nothing by the time
+   half the question's clock has gone. */
+function speedBonus(leftShare, secs) {
+  const elapsed = (1 - leftShare) * secs,
+        grace = POINTS.speedGrace, end = secs * POINTS.speedWindow;
+  if (elapsed <= grace) return POINTS.speedMax;
+  if (elapsed >= end || end <= grace) return 0;
+  const k = (end - elapsed) / (end - grace);
+  return Math.round(POINTS.speedMax * k * k);
+}
+
+/**
+ * Score one answered question and bank the improvement over this question's best.
+ * `leftShare` is null outside timed mode, which simply means no speed bonus.
+ * Returns what was actually added, plus the parts, for the result screen.
+ */
+function awardQuestion(q, correct, leftShare, secs) {
+  markDay();
+  const k = qKey(q);
+  let worth = 0, speed = 0;
+  if (correct) {
+    speed = leftShare == null ? 0 : speedBonus(leftShare, secs);
+    worth = POINTS.perCorrect + speed;
+    if (speed === POINTS.speedMax) S.fast = (S.fast || 0) + 1;
+  }
+  const had = S.qbest[k] || 0;
+  const gain = Math.max(0, worth - had);
+  if (worth > had) S.qbest[k] = worth;
+  bankPts(gain);
+  return { gain: gain, worth: worth, speed: speed, had: had, repeat: had > 0 };
+}
+
+/** One card pays once per day however many times "Again" pushes it back round. */
+function awardCard(key) {
+  markDay();
+  const k = todayKey() + '|' + key;
+  if (S.qbest[k]) return 0;
+  S.qbest[k] = 1;
+  return bankPts(POINTS.perCard);
+}
+
+/** The first time a subject is passed on a paper long enough to mean it. */
+function awardPass(code, n) {
+  if (n < POINTS.passMinQ || S.passBonus[code]) return 0;
+  S.passBonus[code] = todayKey();
+  return bankPts(POINTS.passBonus);
+}
+
+const BADGES = [
+  { id: 'first-pass',  icon: '&#129351;', name: 'First Pass',        how: 'Pass any quiz' },
+  { id: 'clean-sheet', icon: '&#127919;', name: 'Clean Sheet',       how: '100% on a quiz of twelve or more' },
+  { id: 'roll-7',      icon: '&#128293;', name: 'On a Roll',         how: 'Study seven days running' },
+  { id: 'roll-30',     icon: '&#128197;', name: 'Month in the Books', how: 'Thirty days running' },
+  { id: 'quick',       icon: '&#9889;',   name: 'Quick Thinking',    how: 'Ten answers at the full speed bonus' },
+  { id: 'loose-ends',  icon: '&#129529;', name: 'No Loose Ends',     how: 'Nothing left in the wrong-answer pile' },
+  /* Milestones are counted in exams passed rather than exam blocks: block membership
+     depends on which study plan is active, so a block badge would change meaning
+     the day you switched plan or reordered the subjects. */
+  { id: 'five-down',   icon: '&#129517;', name: 'Over the Hump',     how: 'Five of the nine exams passed' },
+  { id: 'all-nine',    icon: '&#127941;', name: 'All Nine',          how: 'Every exam passed' }
+];
+
+/**
+ * Re-checks every badge against the current state and returns any newly earned,
+ * so the result screen can announce them. Idempotent: a badge keeps the date it
+ * was first earned, and a broken streak never takes one back.
+ */
+function checkBadges(ev) {
+  ev = ev || {};
+  const st = streak(), got = [];
+  const give = id => {
+    if (S.badges[id]) return;
+    S.badges[id] = todayKey();
+    got.push(BADGES.find(b => b.id === id));
+  };
+  if (ev.passed) give('first-pass');
+  if (ev.pct === 100 && ev.n >= POINTS.passMinQ) give('clean-sheet');
+  if (st >= 7) give('roll-7');
+  if (st >= 30) give('roll-30');
+  if ((S.fast || 0) >= 10) give('quick');
+  if (Object.keys(S.wrong).length === 0 && Object.keys(S.seen).length >= 100) give('loose-ends');
+  if (passed() >= 5) give('five-down');
+  if (passed() === 9) give('all-nine');
+  return got.filter(Boolean);
+}
 
 /* ============================ router ============================ */
 
