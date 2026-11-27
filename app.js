@@ -1234,7 +1234,8 @@ const qKey = q => q.code + ':' + q.i;
 
 /** Present a bank question with its options shuffled, keeping its identity. */
 function prep(q) {
-  if (q.diag) return Object.assign({}, q);    // tap-the-diagram has no options to shuffle
+  // tap-the-diagram and worked problems have no options to shuffle
+  if (q.diag || q.work) return Object.assign({}, q);
   const pairs = q.a.map((t, i) => ({ t: t, ok: i === q.c }));
   shuffle(pairs);
   return { code: q.code, i: q.i, q: q.q, opts: pairs.map(x => x.t),
@@ -1348,6 +1349,12 @@ VIEWS.quiz = function () {
       <div class="tx"><b>Tap the diagram</b><i>${diagPool().length} questions answered by pointing at
         the drawing, with the caption hidden until you have</i></div><div class="chev">&#8250;</div></button>
   </div>
+  <h2 class="sec">Work it out</h2><div class="grp">
+    <button class="row" id="tWork"><div class="ic" style="--c:var(--green)">&#9881;</div>
+      <div class="tx"><b>Problems on the real tools</b><i>${WORK.length} worked questions —
+        the navigation computer, the chart and the loading sheet, with fresh numbers each
+        time. Untimed, because you have to go and work them</i></div><div class="chev">&#8250;</div></button>
+  </div>
   <div class="tiny" style="margin:8px 0 0 4px">Answers lock, and running out of time scores
     the question wrong. Questions with working to do get a longer clock.</div>`);
   $('#t10').onclick = () => startQuiz({ codes: SUBJECTS.map(s => s.code), n: 10, mode: 'timed', title: 'Timed ten' });
@@ -1361,6 +1368,11 @@ VIEWS.quiz = function () {
     const pool = diagPool();
     startQuiz({ codes: [...new Set(pool.map(q => q.code))], pool: pool,
                 n: Math.min(10, pool.length), mode: 'timed', title: 'Tap the diagram' });
+  };
+  $('#tWork').onclick = () => {
+    const pool = workPool();
+    startQuiz({ codes: [...new Set(pool.map(q => q.code))], pool: pool,
+                n: pool.length, mode: 'practice', title: 'Work it out' });
   };
 
   html('<h2 class="sec">Single-subject mock</h2><div class="grp">' + SUBJECTS.map(s => {
@@ -1510,7 +1522,10 @@ function finishQuiz() {
     });
   }
   const pass = Q.pct >= PASS_MARK;
-  Q.award.pass = (pass && Q.codes.length === 1) ? awardPass(Q.codes[0], Q.qs.length) : 0;
+  /* Only a quiz drawn from a subject's whole bank can claim its pass bonus. A
+     hand-picked pool of twelve easy ones is not a mock of that subject. */
+  Q.award.pass = (pass && Q.codes.length === 1 && !(Q.opt && Q.opt.pool))
+    ? awardPass(Q.codes[0], Q.qs.length) : 0;
   Q.award.total = Q.award.banked + Q.award.pass;
   /* What the answers were worth less what was banked: points you had already
      earned on these same questions. Shown so the total is never a mystery. */
@@ -1563,7 +1578,9 @@ function fx(cls, txt) {
 }
 
 /** Which questions need the rich renderer rather than the plain options list. */
-const richType = q => !!(q.diag || (Q.typed && numOf(q)));
+const richType = q => !!(q.diag || q.work || (Q.typed && numOf(q)));
+/** An explicit answer where the question carries one, else parsed from the options. */
+const numFor = q => q.num || (Q.typed ? numOf(q) : null);
 
 /**
  * One renderer for all three ways of answering, with the clock optional.
@@ -1579,9 +1596,10 @@ const richType = q => !!(q.diag || (Q.typed && numOf(q)));
 function richRun() {
   const q = Q.qs[Q.at], n = Q.qs.length, secs = timeFor(q);
   Q.shown[Q.at] = 1;
-  const timed = Q.mode === 'timed';
+  // a worked problem is never timed: you are meant to go away and work it out
+  const timed = Q.mode === 'timed' && !q.work;
   const dq = q.diag || null;                       // tap a region of a drawing
-  const num = !dq && Q.typed ? numOf(q) : null;    // or type the number
+  const num = dq ? null : numFor(q);               // or type the number
   const pick = Q.pick[Q.at];
   const done = pick !== undefined;                 // revisiting one already answered
   QT.locked = done;
@@ -1611,7 +1629,9 @@ function richRun() {
       <div class="tbar"><i id="tfill" style="width:100%"></i></div>
       <span class="tlbl" id="tlbl">+${POINTS.speedMax} bonus</span>
     </div>` : ''}
-    <div class="qtext">${dq ? q.q : esc(q.q)}</div>
+    <div class="qtext">${dq || q.work ? q.q : esc(q.q)}</div>
+    ${q.work ? `<button class="btn sec sm" id="qTool" style="margin-bottom:10px">
+      Open ${esc(q.work.label)} &#8599;</button>` : ''}
     ${dq ? diagMarkup(dq)
       : num ? typedPad(num)
       : `<div id="opts">${q.opts.map((o, i) =>
@@ -1636,6 +1656,9 @@ function richRun() {
   else if (num) bindTypedPad(secs, done);
   else if (!done) bind('[data-o]', e => answerPicked(+e.currentTarget.dataset.o, secs));
   if ($('#qPrev')) $('#qPrev').onclick = () => { qtClear(); Q.at--; render(); };
+  /* Opening the tool pushes a view; Back returns here and re-renders. The numbers
+     survive because they were generated once, into Q.qs, not on every render. */
+  if ($('#qTool')) $('#qTool').onclick = () => { qtClear(); go(q.work.tool); };
   $('#qNext').onclick = richNext;
 
   if (done) repaintAnswered(q, dq, num, pick);
@@ -1645,7 +1668,7 @@ function richRun() {
 /** Put a revisited question back the way it was left. */
 function repaintAnswered(q, dq, num, pick) {
   if (dq) paintDiag(dq, pick);
-  else if (num) paintTyped(num, pick, parseFloat(String(pick).replace(/,/g, '')) === num.v);
+  else if (num) paintTyped(num, pick, Q.ans[Q.at] === q.c);
   else paintOpts(q, pick);
   const ok = Q.ans[Q.at] === q.c, blank = pick === -1 || pick === '';
   $('#after').innerHTML = `<div class="why"><b>${blank ? 'Time&rsquo;s up.'
@@ -1781,6 +1804,150 @@ function bindTypedPad(secs, done) {
   });
   paint();
 }
+/* ---------- work it on the real tool ----------
+   The Limits page calls the navigation computer "covered, with a caveat" and the
+   chart "partly covered": the tools are there, but nothing ever asked you to use
+   them. These questions do. Each one opens the tool you already built, and every
+   answer is computed by the app's own solver rather than written down by hand, so
+   the question and the tool can never disagree.
+
+   Always untimed. You are meant to go away and work it out, and a clock that kept
+   running while you did would only teach you to guess.
+
+   The key is the TEMPLATE, not the variant: a fresh set of numbers each time would
+   otherwise be a fresh question with a fresh 20 points, forever. */
+const rpick = a => a[Math.floor(Math.random() * a.length)];
+const round = (v, d) => Math.round(v * Math.pow(10, d)) / Math.pow(10, d);
+
+const WORK = [
+  { id: 'tsd', code: '060', tool: 'crp', label: 'the navigation computer',
+    gen: () => {
+      const spd = rpick([85, 90, 95, 100, 110, 120]), dist = rpick([24, 30, 36, 45, 52, 60]);
+      const mins = CRP_TASKS.find(t => t.k === 'tsd').solve({ spd: spd, dist: dist }).mins;
+      return { q: `Groundspeed ${spd} kt, leg distance ${dist} NM. How long does the leg take?`,
+        v: round(mins, 1), unit: 'min', tol: 0.6,
+        why: `${dist} NM at ${spd} kt: ${dist} &times; 60 &divide; ${spd} = <b>${round(mins, 1)} min</b>. `
+           + 'On the CRP-1, speed on the outer against the 60 index.' };
+    } },
+  { id: 'fuel', code: '060', tool: 'crp', label: 'the navigation computer',
+    gen: () => {
+      const rate = rpick([22, 25, 28, 30, 34]), mins = rpick([40, 50, 65, 75, 90]);
+      const qty = CRP_TASKS.find(t => t.k === 'fuel').solve({ rate: rate, mins: mins }).qty;
+      return { q: `Fuel flow ${rate} litres an hour, airborne ${mins} minutes. How much fuel is used?`,
+        v: round(qty, 1), unit: 'litres', tol: 0.8,
+        why: `${rate} l/h for ${mins} min: ${rate} &times; ${mins} &divide; 60 = <b>${round(qty, 1)} litres</b>. `
+           + 'Same setting as time and distance — flow on the outer against the 60 index.' };
+    } },
+  { id: 'tas', code: '060', tool: 'crp', label: 'the navigation computer',
+    gen: () => {
+      const ras = rpick([90, 100, 110, 120]), pa = rpick([3000, 4000, 5000, 6000]),
+            oat = rpick([-5, 0, 5, 10, 15]);
+      const tas = CRP_TASKS.find(t => t.k === 'tas').solve({ ras: ras, pa: pa, oat: oat }).tas;
+      return { q: `RAS ${ras} kt at a pressure altitude of ${pa.toLocaleString()} ft, air temperature ${oat}&deg;C. What is the TAS?`,
+        v: Math.round(tas), unit: 'kt', tol: 2,
+        why: `<b>${Math.round(tas)} kt.</b> In the airspeed window, set ${pa.toLocaleString()} ft against `
+           + `${oat}\u00b0C, then read TAS on the outer against RAS on the inner.` };
+    } },
+  /* Heading and groundspeed are asked separately on purpose: one keypad cannot
+     take two answers, and a part-right answer should not score as wrong. */
+  { id: 'wind-hdg', code: '060', tool: 'crp', label: 'the navigation computer',
+    gen: () => {
+      const w = windCase();
+      return { q: `Wind ${pad(w.dir, 3)}/${w.spd}, TAS ${w.tas} kt, required track ${pad(w.trk, 3)}&deg;. `
+           + 'What heading do you steer?',
+        v: w.hdg, unit: '\u00b0', tol: 2, mod360: true,
+        why: `The wind pushes you ${w.wca > 0 ? 'left' : 'right'}, so you correct `
+           + `${w.wca > 0 ? 'right' : 'left'} ${Math.abs(w.wca).toFixed(0)}\u00b0: `
+           + `${pad(w.trk, 3)} ${w.wca > 0 ? '+' : '\u2212'} ${Math.abs(w.wca).toFixed(0)} = <b>${pad(w.hdg, 3)}\u00b0</b>. `
+           + 'Groundspeed comes off the same setting.' };
+    } },
+  { id: 'wind-gs', code: '060', tool: 'crp', label: 'the navigation computer',
+    gen: () => {
+      const w = windCase();
+      return { q: `Wind ${pad(w.dir, 3)}/${w.spd}, TAS ${w.tas} kt, required track ${pad(w.trk, 3)}&deg;. `
+           + 'What is the groundspeed?',
+        v: w.gs, unit: 'kt', tol: 3,
+        why: `<b>${w.gs} kt.</b> With the wind mark set and the grid under it, groundspeed reads off `
+           + `under the centre dot. Heading for this one is ${pad(w.hdg, 3)}&deg;.` };
+    } },
+  { id: 'chart-trk', code: '060', tool: 'chart', label: 'the chart',
+    gen: () => {
+      const leg = rpick(CH_LEGS), A = afByCode(leg[0]), B = afByCode(leg[1]);
+      if (!A || !B) return null;
+      const a = [A[3], A[4]], b = [B[3], B[4]];
+      const t = chartTrack(a, b, (a[1] + b[1]) / 2);
+      return { q: `Measure the <b>true track</b> from ${esc(A[0])} (${esc(A[1])}) to ${esc(B[0])} (${esc(B[1])}).`,
+        v: Math.round(t), unit: '\u00b0 true', tol: 4, mod360: true,
+        why: `<b>${pad(Math.round(t), 3)}\u00b0 true</b>, measured at the mid-point meridian. `
+           + 'The meridians converge, so where you measure it matters.' };
+    } },
+  { id: 'chart-dist', code: '060', tool: 'chart', label: 'the chart',
+    gen: () => {
+      const leg = rpick(CH_LEGS), A = afByCode(leg[0]), B = afByCode(leg[1]);
+      if (!A || !B) return null;
+      const nm = haversineNM([A[3], A[4]], [B[3], B[4]]);
+      return { q: `How far is it from ${esc(A[0])} (${esc(A[1])}) to ${esc(B[0])} (${esc(B[1])})?`,
+        v: Math.round(nm), unit: 'NM', tol: 3,
+        why: `<b>${Math.round(nm)} NM</b> great-circle. On the 1:500,000 you would step it off `
+           + 'along the scale, or use the latitude scale at the side — one minute of latitude is one NM.' };
+    } },
+  { id: 'mb-mass', code: '030', tool: 'sheets', label: 'the loading sheet',
+    gen: () => {
+      const c = loadCase();
+      return { q: `${c.text} What is the take-off mass?`,
+        v: Math.round(c.m), unit: 'kg', tol: 1.5,
+        why: `<b>${Math.round(c.m)} kg.</b> ${c.fuelKg} kg of fuel (${c.litres} litres at `
+           + `${AVGAS_KG_L} kg/litre) on top of ${c.dry} kg. MTOM is ${SH_ENV.mtom} kg.` };
+    } },
+  { id: 'mb-cg', code: '030', tool: 'sheets', label: 'the loading sheet',
+    gen: () => {
+      const c = loadCase();
+      return { q: `${c.text} Where is the centre of gravity at take-off?`,
+        v: round(c.cg, 2), unit: 'm aft of datum', tol: 0.03,
+        why: `<b>${round(c.cg, 2)} m.</b> Total moment ${round(c.mom, 1)} kg&middot;m divided by `
+           + `${Math.round(c.m)} kg. The aft limit is ${SH_ENV.aft} m.` };
+    } }
+];
+
+/** One wind triangle, solved with the trigonometry the CRP-1 does mechanically. */
+function windCase() {
+  const dir = rpick([20, 60, 120, 200, 250, 290, 340]), spd = rpick([10, 15, 20, 25]),
+        tas = rpick([90, 100, 110, 120]), trk = rpick([0, 45, 90, 135, 180, 225, 270, 315]);
+  const rel = (dir - trk) * Math.PI / 180;
+  const wca = Math.asin(spd * Math.sin(rel) / tas) * 180 / Math.PI;
+  const gs = tas * Math.cos(wca * Math.PI / 180) - spd * Math.cos(rel);
+  return { dir: dir, spd: spd, tas: tas, trk: trk, wca: wca,
+           hdg: ((Math.round(trk + wca) % 360) + 360) % 360, gs: Math.round(gs) };
+}
+
+/** One loading of the invented aeroplane the sheets view already uses. */
+function loadCase() {
+  const front = rpick([140, 155, 170, 185]), rear = rpick([0, 75, 150]),
+        bag = rpick([0, 10, 20, 30]), litres = rpick([60, 80, 100, 120]);
+  const bem = 700;
+  const arms = {}; SH_ITEMS.forEach(([k, , arm]) => arms[k] = arm);
+  const fuelKg = round(litres * AVGAS_KG_L, 1);
+  const m = bem + front + rear + bag + fuelKg;
+  const mom = bem * arms.bem + front * arms.front + rear * arms.rear + bag * arms.bag + fuelKg * 2.41;
+  return { text: `Basic empty mass ${bem} kg at ${arms.bem} m, pilot and front passenger ${front} kg `
+        + `at ${arms.front} m, rear seats ${rear} kg at ${arms.rear} m, baggage ${bag} kg at `
+        + `${arms.bag} m, and ${litres} litres of fuel at 2.41 m.`,
+    m: m, mom: mom, cg: mom / m, fuelKg: fuelKg, litres: litres, dry: bem + front + rear + bag };
+}
+
+/** One question per template, numbers generated once so the tool trip is stable. */
+function workPool() {
+  const out = [];
+  WORK.forEach(t => {
+    const g = t.gen();
+    if (!g) return;
+    out.push({ code: t.code, i: 'w' + t.id, work: t, opts: [], c: 0,
+               q: g.q, why: g.why, ref: 'Worked on ' + t.label,
+               num: { v: g.v, unit: g.unit, tol: g.tol, mod360: !!g.mod360 } });
+  });
+  return out;
+}
+
 /* ---------- tap the diagram ----------
    The 66 drawings already in the app become a question bank of their own: hide the
    caption that answers the question, make the regions live, and ask you to point. */
@@ -1838,16 +2005,21 @@ function paintTyped(n, raw, ok) {
   const u = $('#numu');
   if (!ok && u) {
     u.style.color = 'var(--green)';
-    u.textContent = `Answer: ${n.v}${n.unit ? ' ' + n.unit : ''}`;
+    // no space before a degree sign, a space before a word
+    u.textContent = 'Answer: ' + n.v + (n.unit ? (/^°/.test(n.unit) ? '' : ' ') + n.unit : '');
   }
   document.querySelectorAll('#pad button').forEach(b => { b.disabled = true; });
 }
 /** raw is null when the clock ran out. */
 function answerTyped(raw, secs) {
   if (QT.locked) return;
-  const q = Q.qs[Q.at], n = numOf(q), timedOut = raw == null || raw === '';
+  const q = Q.qs[Q.at], n = numFor(q), timedOut = raw == null || raw === '';
   const val = timedOut ? null : parseFloat(String(raw).replace(/,/g, ''));
-  const ok = !timedOut && val === n.v;
+  /* A worked answer carries a tolerance, because a slide rule is not a calculator.
+     Headings compare the short way round, so 359 and 001 are two degrees apart. */
+  const diff = timedOut ? null
+    : n.mod360 ? Math.abs(((val - n.v + 540) % 360) - 180) : Math.abs(val - n.v);
+  const ok = !timedOut && diff <= (n.tol || 0);
   Q.pick[Q.at] = timedOut ? -1 : raw;
   /* Kept in the same shape the rest of the app reads, so scoring, the wrong-answer
      pile and the review screen all keep working. */
