@@ -17,6 +17,7 @@ const SHELL = [
   './manifest.webmanifest',
   './data/syllabus.js',
   './data/diagrams.js',
+  './data/diagq.js',
   './data/airfields.js',
   './data/coast.js',
   './data/content/010.js',

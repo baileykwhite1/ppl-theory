@@ -1206,6 +1206,7 @@ const qKey = q => q.code + ':' + q.i;
 
 /** Present a bank question with its options shuffled, keeping its identity. */
 function prep(q) {
+  if (q.diag) return Object.assign({}, q);    // tap-the-diagram has no options to shuffle
   const pairs = q.a.map((t, i) => ({ t: t, ok: i === q.c }));
   shuffle(pairs);
   return { code: q.code, i: q.i, q: q.q, opts: pairs.map(x => x.t),
@@ -1280,6 +1281,9 @@ VIEWS.quiz = function () {
     <button class="row" id="tNum"><div class="ic" style="--c:var(--purple)">123</div>
       <div class="tx"><b>Type the answer</b><i>${numericPool().length} questions whose answer is a
         number, asked without the four options to eliminate</i></div><div class="chev">&#8250;</div></button>
+    <button class="row" id="tDiag"><div class="ic" style="--c:var(--teal)">&#9678;</div>
+      <div class="tx"><b>Tap the diagram</b><i>${diagPool().length} questions answered by pointing at
+        the drawing, with the caption hidden until you have</i></div><div class="chev">&#8250;</div></button>
   </div>
   <div class="tiny" style="margin:8px 0 0 4px">Answers lock, and running out of time scores
     the question wrong. Questions with working to do get a longer clock.</div>`);
@@ -1289,6 +1293,11 @@ VIEWS.quiz = function () {
     const pool = numericPool();
     startQuiz({ codes: [...new Set(pool.map(q => q.code))], pool: pool,
                 n: Math.min(10, pool.length), mode: 'timed', typed: true, title: 'Type the answer' });
+  };
+  $('#tDiag').onclick = () => {
+    const pool = diagPool();
+    startQuiz({ codes: [...new Set(pool.map(q => q.code))], pool: pool,
+                n: Math.min(10, pool.length), mode: 'timed', title: 'Tap the diagram' });
   };
 
   html('<h2 class="sec">Single-subject mock</h2><div class="grp">' + SUBJECTS.map(s => {
@@ -1466,7 +1475,8 @@ const CALC_NUM = /\b\d[\d,.]*\s*(NM|kt|ft|kg|lb|mb|hPa|%|min|litres?|USG)\b/gi;
 const isCalcQ = q => (CALC_RE.test(q.q) && /\d/.test(q.q))
   || (q.q.match(CALC_NUM) || []).length >= 2;
 function timeFor(q) {
-  const w = (q.q + ' ' + q.opts.join(' ')).split(/\s+/).length;
+  if (q.diag) return 50;    // you have to look at the drawing before you can point at it
+  const w = (q.q + ' ' + (q.opts || []).join(' ')).split(/\s+/).length;
   const base = w <= 25 ? 35 : w <= 45 ? 45 : w <= 70 ? 60 : 75;
   return base + (isCalcQ(q) ? 45 : 0);
 }
@@ -1482,7 +1492,8 @@ function fx(cls, txt) {
 
 function timedRun() {
   const q = Q.qs[Q.at], n = Q.qs.length, secs = timeFor(q);
-  const num = Q.typed ? numOf(q) : null;    // ask it as a number where we can
+  const dq = q.diag || null;                       // tap a region of a drawing
+  const num = !dq && Q.typed ? numOf(q) : null;    // or type the number
   QT.locked = false;
   navbar(Q.title, `<button id="qQuit" style="color:var(--blue)">End</button>`);
   $('#qQuit').onclick = () => {
@@ -1504,9 +1515,9 @@ function timedRun() {
       <div class="tbar"><i id="tfill" style="width:100%"></i></div>
       <span class="tlbl" id="tlbl">+${POINTS.speedMax} bonus</span>
     </div>
-    <div class="qtext">${esc(q.q)}</div>
-    ${num
-      ? typedPad(num)
+    <div class="qtext">${dq ? q.q : esc(q.q)}</div>
+    ${dq ? diagMarkup(dq)
+      : num ? typedPad(num)
       : `<div id="opts">${q.opts.map((o, i) =>
           `<button class="opt" data-o="${i}"><span class="lt">${'ABCD'[i]}</span><span>${esc(o)}</span></button>`
         ).join('')}</div>`}
@@ -1516,11 +1527,13 @@ function timedRun() {
   html(`<div class="qfoot">
     <button class="btn auto" id="qNext" disabled><i class="autofill"></i>
       <span>${Q.at === n - 1 ? 'Finish' : 'Next'}</span></button>
-    <div class="thint" id="thint">${num
-      ? 'No options — type it'
+    <div class="thint" id="thint">${dq
+      ? 'Tap the drawing'
+      : num ? 'No options — type it'
       : 'No going back — your answer locks'}</div></div>`);
 
-  if (num) bindTypedPad(secs);
+  if (dq) diagSetup(dq, secs);
+  else if (num) bindTypedPad(secs);
   else bind('[data-o]', e => timedAnswer(+e.currentTarget.dataset.o, secs));
   $('#qNext').onclick = timedNext;
   qtStart(secs);
@@ -1551,7 +1564,9 @@ function qtStart(secs) {
     if (left === 0) {
       qtStop();
       // whichever way this question is being asked, the clock ends it
-      if (Q.typed && numOf(Q.qs[Q.at])) timedTyped(null, secs);
+      const cur = Q.qs[Q.at];
+      if (cur.diag) timedTap(null, secs);
+      else if (Q.typed && numOf(cur)) timedTyped(null, secs);
       else timedAnswer(-1, secs);
     }
   };
@@ -1645,6 +1660,52 @@ function bindTypedPad(secs) {
   });
   paint();
 }
+/* ---------- tap the diagram ----------
+   The 66 drawings already in the app become a question bank of their own: hide the
+   caption that answers the question, make the regions live, and ask you to point. */
+const diagPool = () => (window.DIAGQ || []).map((d, i) =>
+  ({ code: d.code, i: 'd' + i, diag: d, q: d.q, why: d.why, ref: d.ref, opts: [], c: 0 }));
+
+function diagMarkup(d) {
+  const src = (window.DIAG || {})[d.d];
+  if (!src) return '<div class="note o">Diagram missing.</div>';
+  return `<div class="qdg" id="qdg">${src.svg}<div class="swipe">Swipe the drawing sideways to see all of it.</div></div>`;
+}
+/** Hide the giveaway text, lay the tappable regions over the drawing. */
+function diagSetup(d, secs) {
+  const wrap = $('#qdg'), svg = wrap.querySelector('svg');
+  if (!svg) return;
+  svg.querySelectorAll('text').forEach(t => {
+    const x = parseFloat(t.getAttribute('x') || '0'), y = parseFloat(t.getAttribute('y') || '0');
+    if ((d.hideY != null && y >= d.hideY) || (d.hideX != null && x >= d.hideX)) t.classList.add('hid');
+  });
+  const NS = 'http://www.w3.org/2000/svg';
+  d.regions.forEach(r => {
+    const el = document.createElementNS(NS, 'rect');
+    el.setAttribute('class', 'hot');
+    el.setAttribute('x', r.x); el.setAttribute('y', r.y);
+    el.setAttribute('width', r.w); el.setAttribute('height', r.h);
+    el.setAttribute('rx', '10');
+    el.dataset.h = r.id;
+    el.addEventListener('click', () => timedTap(r.id, secs));
+    svg.appendChild(el);
+  });
+}
+/** id is null when the clock ran out. */
+function timedTap(id, secs) {
+  if (QT.locked) return;
+  const q = Q.qs[Q.at], d = q.diag, ok = id === d.c;
+  Q.ans[Q.at] = ok ? q.c : -1;
+  timedSettle(ok, id == null, secs, () => {
+    const wrap = $('#qdg');
+    wrap.classList.add('done');
+    wrap.querySelectorAll('.hot').forEach(h => {
+      if (h.dataset.h === d.c) h.classList.add('ok');
+      else if (h.dataset.h === id) h.classList.add('no');
+    });
+  });
+}
+
 /** raw is null when the clock ran out. */
 function timedTyped(raw, secs) {
   if (QT.locked) return;
@@ -1835,11 +1896,13 @@ VIEWS.quizreview = function (p) {
     const q = Q.qs[i], a = Q.ans[i];
     html(`<div style="margin:20px 0 0">
       <div class="qmeta"><span>Question ${i + 1}</span><span class="mono">${q.code}</span></div>
-      <div class="qtext" style="font-size:18.5px;margin:6px 0 12px">${esc(q.q)}</div>
-      ${q.opts.map((o, j) => `<div class="opt${j === q.c ? ' ok' : (j === a ? ' no' : '')}">
-        <span class="lt">${'ABCD'[j]}</span><span>${esc(o)}</span></div>`).join('')}
+      <div class="qtext" style="font-size:18.5px;margin:6px 0 12px">${q.diag ? q.q : esc(q.q)}</div>
+      ${q.diag ? diagMarkup(q.diag).replace(' id="qdg"', '')
+        : q.opts.map((o, j) => `<div class="opt${j === q.c ? ' ok' : (j === a ? ' no' : '')}">
+          <span class="lt">${'ABCD'[j]}</span><span>${esc(o)}</span></div>`).join('')}
       <div class="why"><b>${
-        Q.typedAns && Q.typedAns[i] != null && a !== q.c ? 'You typed ' + esc(Q.typedAns[i]) + '.'
+        q.diag ? (a === q.c ? 'You were right.' : 'You pointed at the wrong one.')
+        : Q.typedAns && Q.typedAns[i] != null && a !== q.c ? 'You typed ' + esc(Q.typedAns[i]) + '.'
         : a === q.c ? 'You were right.'
         : a < 0 ? 'Left blank.'
         : 'You chose ' + 'ABCD'[a] + '.'}</b>
