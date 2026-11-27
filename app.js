@@ -691,6 +691,55 @@ VIEWS.home = function () {
       <div class="pbar" style="margin-top:9px"><i style="width:${overall}%"></i></div>
     </div></div>`);
 
+  /* --- the progress layer, deliberately BELOW and separate from the ring above.
+     The ring is evidence: articles read, questions currently answered right.
+     Points are activity, which is a different claim, so they get their own card
+     rather than being folded into that percentage. */
+  {
+    const tp = totalPts(), lv = levelOf(tp), st = streak(), wk = weekPts();
+    const span = lv.next ? lv.next.min - lv.level.min : 1;
+    const fill = lv.next ? Math.round((tp - lv.level.min) / span * 100) : 100;
+    const wkTot = wk.reduce((a, d) => a + d.p, 0);
+    const max = Math.max.apply(null, wk.map(d => d.p).concat([1]));
+    const DN = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+
+    html(`<h2 class="sec">Progress</h2>
+      <div class="hero">
+        <div class="lvl"><span class="n">${esc(lv.level.name)}</span>
+          <span class="p">${tp.toLocaleString()}<span>pts</span></span></div>
+        <div class="pbar" style="margin-top:9px"><i style="width:${fill}%"></i></div>
+        <div class="p" style="font-size:13px;margin-top:7px">${lv.next
+          ? (lv.next.min - tp).toLocaleString() + ' points to ' + esc(lv.next.name)
+          : esc(lv.level.blurb)}</div>
+      </div>`);
+
+    html(`<div class="tiles" style="margin-top:10px">
+      <div class="tile"><div class="k">Streak</div>
+        <div class="n" style="color:var(--${st ? 'orange' : 'tx3'})">${st}</div>
+        <div class="s">${st === 0 ? 'nothing yet today' : st === 1 ? 'day' : 'days running'}</div></div>
+      <div class="tile"><div class="k">Last 7 days</div>
+        <div class="n">${wkTot.toLocaleString()}</div>
+        <div class="s">points earned</div></div>
+    </div>`);
+
+    if (wkTot) {
+      html(`<div class="grp" style="padding:14px 15px 11px">
+        <div class="wk">${wk.map((d, i) => {
+          const day = new Date(d.d).getDay(), last = i === 6;
+          return `<div class="${last ? 'now' : ''}"><i style="height:${
+            Math.max(3, Math.round(d.p / max * 100))}%"></i><em>${DN[day]}</em></div>`;
+        }).join('')}</div></div>`);
+    }
+
+    const earned = BADGES.filter(b => S.badges[b.id]);
+    if (earned.length) {
+      html(`<h2 class="sec">Badges <span style="font-weight:400;color:var(--tx3)">${
+        earned.length} of ${BADGES.length}</span></h2>
+        <div class="achs">${BADGES.map(b => `<div class="ach${S.badges[b.id] ? ' on' : ''}"
+          title="${esc(b.how)}"><span class="g">${b.icon}</span>${esc(b.name)}</div>`).join('')}</div>`);
+    }
+  }
+
   // --- next up
   const next = nextUp();
   if (next) {
@@ -719,6 +768,11 @@ VIEWS.home = function () {
     </button></div>`);
   $('#tCards').onclick = () => tab('cards');
   $('#tQuiz').onclick = () => startQuiz({ codes: SUBJECTS.map(s => s.code), n: 10, mode: 'practice', title: 'Quick quiz' });
+  html(`<div class="grp" style="margin-top:10px">
+    <button class="row" id="tTimed"><div class="ic" style="--c:var(--orange)">&#9201;</div>
+      <div class="tx"><b>Timed ten</b><i>A clock on every question, and a speed bonus for
+        answering while you still know it</i></div><div class="chev">&#8250;</div></button></div>`);
+  $('#tTimed').onclick = () => startQuiz({ codes: SUBJECTS.map(s => s.code), n: 10, mode: 'timed', title: 'Timed ten' });
 
   // --- what is booked next
   const up = upcoming();

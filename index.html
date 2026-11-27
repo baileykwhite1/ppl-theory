@@ -177,6 +177,28 @@ h2.sec:first-child{margin-top:14px}
   background:var(--fill);color:var(--tx2);font:700 12px/1 Georgia,"Times New Roman",serif;
   font-style:italic;display:grid;place-items:center;flex:none}
 .info:active{background:var(--fill2);color:var(--blue)}
+
+/* ---------- progress layer: level, streak, week ---------- */
+.lvl{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.lvl .n{font-size:17px;font-weight:700;letter-spacing:-.022em}
+.lvl .p{font-size:17px;font-weight:700;color:var(--blue);font-variant-numeric:tabular-nums}
+.lvl .p span{font-size:12px;font-weight:600;color:var(--tx2);margin-left:3px}
+.wk{display:flex;align-items:flex-end;gap:7px;height:58px;margin-top:12px}
+.wk > div{flex:1;display:flex;flex-direction:column;justify-content:flex-end;
+  align-items:center;gap:5px;height:100%}
+.wk i{display:block;width:100%;border-radius:4px;background:var(--blue);min-height:3px;
+  animation:wkgrow .5s cubic-bezier(.2,.9,.3,1) both}
+@keyframes wkgrow{from{height:3px}}
+.wk em{font-style:normal;font-size:10.5px;color:var(--tx3)}
+.wk .now i{background:var(--green)}
+.wk .now em{color:var(--green);font-weight:700}
+.achs{display:grid;grid-template-columns:repeat(4,1fr);gap:9px}
+.ach{background:var(--card);border-radius:var(--r-sm);box-shadow:var(--sh);padding:11px 5px;
+  text-align:center;font-size:10.5px;line-height:1.25;color:var(--tx2)}
+.ach .g{font-size:21px;display:block;margin-bottom:3px;filter:grayscale(1);opacity:.3}
+.ach.on{color:var(--tx)}
+.ach.on .g{filter:none;opacity:1}
+@media (prefers-reduced-motion:reduce){.wk i{animation:none}}
 .tile .k{font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.055em;
   color:var(--tx2);line-height:1.25;min-height:2.5em;display:flex;align-items:flex-start}
 .tile .n{font-size:30px;font-weight:700;letter-spacing:-.03em;line-height:1.1;margin-top:4px;
