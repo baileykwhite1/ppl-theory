@@ -827,6 +827,24 @@ figcaption b{color:var(--tx);font-weight:600}
 .opt.faded{opacity:.45}
 .opt:disabled{transform:none}
 .thint{font-size:12.5px;color:var(--tx3);text-align:center;margin-top:9px}
+
+/* ---------- type the answer ----------
+   No four options to work backwards from. A number you either know or do not. */
+.numbox{background:var(--card);border-radius:var(--r-md);box-shadow:var(--sh);
+  padding:16px;margin-top:4px;text-align:center}
+.numv{font-size:38px;font-weight:700;letter-spacing:-.03em;line-height:1.2;min-height:46px;
+  font-variant-numeric:tabular-nums}
+.numv.ghost{color:var(--tx3)}
+.numv.ok{color:var(--green)}
+.numv.no{color:var(--red)}
+.numu{font-size:13px;color:var(--tx2);margin-top:-2px}
+.pad{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:14px}
+.pad button{font:inherit;font-size:21px;font-weight:600;padding:12px 0;border:0;
+  border-radius:var(--r-sm);background:var(--fill);color:var(--tx)}
+.pad button:active{background:var(--fill2);transform:scale(.97)}
+.pad button.go{background:var(--blue);color:#fff;font-size:15px}
+.pad button:disabled{opacity:.4}
+.pad button.alt{font-size:17px}
 /* Next fills as it counts itself down; touching anything else cancels it. */
 .btn.auto{position:relative;overflow:hidden}
 .btn .autofill{position:absolute;inset:0 auto 0 0;width:0;background:rgba(255,255,255,.22)}

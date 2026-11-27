@@ -1224,7 +1224,7 @@ function startQuiz(opt) {
   const pool = opt.pool || bank(opt.codes);
   const qs = pickLeastSeen(pool, Math.min(opt.n, pool.length)).map(prep);
   Q = { qs: qs, at: 0, ans: new Array(qs.length).fill(-1), mode: opt.mode, title: opt.title,
-        t0: Date.now(), codes: opt.codes, drill: !!opt.drill,
+        t0: Date.now(), codes: opt.codes, drill: !!opt.drill, typed: !!opt.typed, typedAns: {},
         /* base and speed are what the answers were worth; banked is what actually
            went in after each question's previous best was taken off. */
         award: { base: 0, speed: 0, banked: 0, pass: 0 } };
@@ -1277,11 +1277,19 @@ VIEWS.quiz = function () {
         for answering while you still know it</i></div><div class="chev">&#8250;</div></button>
     <button class="row" id="t20"><div class="ic" style="--c:var(--orange)">20</div>
       <div class="tx"><b>Timed twenty</b><i>Longer, same pressure</i></div><div class="chev">&#8250;</div></button>
+    <button class="row" id="tNum"><div class="ic" style="--c:var(--purple)">123</div>
+      <div class="tx"><b>Type the answer</b><i>${numericPool().length} questions whose answer is a
+        number, asked without the four options to eliminate</i></div><div class="chev">&#8250;</div></button>
   </div>
   <div class="tiny" style="margin:8px 0 0 4px">Answers lock, and running out of time scores
     the question wrong. Questions with working to do get a longer clock.</div>`);
   $('#t10').onclick = () => startQuiz({ codes: SUBJECTS.map(s => s.code), n: 10, mode: 'timed', title: 'Timed ten' });
   $('#t20').onclick = () => startQuiz({ codes: SUBJECTS.map(s => s.code), n: 20, mode: 'timed', title: 'Timed twenty' });
+  $('#tNum').onclick = () => {
+    const pool = numericPool();
+    startQuiz({ codes: [...new Set(pool.map(q => q.code))], pool: pool,
+                n: Math.min(10, pool.length), mode: 'timed', typed: true, title: 'Type the answer' });
+  };
 
   html('<h2 class="sec">Single-subject mock</h2><div class="grp">' + SUBJECTS.map(s => {
     const m = META[s.code], b = S.best[s.code];
@@ -1474,6 +1482,7 @@ function fx(cls, txt) {
 
 function timedRun() {
   const q = Q.qs[Q.at], n = Q.qs.length, secs = timeFor(q);
+  const num = Q.typed ? numOf(q) : null;    // ask it as a number where we can
   QT.locked = false;
   navbar(Q.title, `<button id="qQuit" style="color:var(--blue)">End</button>`);
   $('#qQuit').onclick = () => {
@@ -1496,18 +1505,23 @@ function timedRun() {
       <span class="tlbl" id="tlbl">+${POINTS.speedMax} bonus</span>
     </div>
     <div class="qtext">${esc(q.q)}</div>
-    <div id="opts">${q.opts.map((o, i) =>
-      `<button class="opt" data-o="${i}"><span class="lt">${'ABCD'[i]}</span><span>${esc(o)}</span></button>`
-    ).join('')}</div>
+    ${num
+      ? typedPad(num)
+      : `<div id="opts">${q.opts.map((o, i) =>
+          `<button class="opt" data-o="${i}"><span class="lt">${'ABCD'[i]}</span><span>${esc(o)}</span></button>`
+        ).join('')}</div>`}
     <div id="after"></div>
   </div>`);
 
   html(`<div class="qfoot">
     <button class="btn auto" id="qNext" disabled><i class="autofill"></i>
       <span>${Q.at === n - 1 ? 'Finish' : 'Next'}</span></button>
-    <div class="thint" id="thint">No going back — your answer locks</div></div>`);
+    <div class="thint" id="thint">${num
+      ? 'No options — type it'
+      : 'No going back — your answer locks'}</div></div>`);
 
-  bind('[data-o]', e => timedAnswer(+e.currentTarget.dataset.o, secs));
+  if (num) bindTypedPad(secs);
+  else bind('[data-o]', e => timedAnswer(+e.currentTarget.dataset.o, secs));
   $('#qNext').onclick = timedNext;
   qtStart(secs);
 }
@@ -1534,7 +1548,12 @@ function qtStart(secs) {
     const b = speedBonus(frac, secs);
     lbl.textContent = b ? '+' + b + ' bonus' : 'no bonus';
     lbl.style.color = b ? 'var(--green)' : '';
-    if (left === 0) { qtStop(); timedAnswer(-1, secs); }
+    if (left === 0) {
+      qtStop();
+      // whichever way this question is being asked, the clock ends it
+      if (Q.typed && numOf(Q.qs[Q.at])) timedTyped(null, secs);
+      else timedAnswer(-1, secs);
+    }
   };
   tick();
   QT.t = setInterval(tick, 100);
@@ -1543,30 +1562,38 @@ function qtStart(secs) {
 /** picked is -1 when the clock ran out. */
 function timedAnswer(picked, secs) {
   if (QT.locked) return;
+  const q = Q.qs[Q.at], ok = picked === q.c;
+  Q.ans[Q.at] = picked;
+  timedSettle(ok, picked < 0, secs, () => {
+    document.querySelectorAll('.opt').forEach(b => {
+      const i = +b.dataset.o;
+      b.disabled = true;
+      if (i === q.c) b.classList.add('ok');
+      else if (i === picked) b.classList.add('no');
+      else b.classList.add('faded');
+    });
+  });
+}
+
+/** Everything that happens once an answer is in, however it was given. */
+function timedSettle(ok, timedOut, secs, paint) {
   QT.locked = true;
   const left = qtLeft();
   qtStop();
-  const q = Q.qs[Q.at], ok = picked === q.c;
-  Q.ans[Q.at] = picked;
+  const q = Q.qs[Q.at];
   const a = awardQuestion(q, ok, left, secs);
   Q.award.base += ok ? POINTS.perCorrect : 0;
   Q.award.speed += a.speed;
   Q.award.banked += a.gain;
 
-  document.querySelectorAll('.opt').forEach(b => {
-    const i = +b.dataset.o;
-    b.disabled = true;
-    if (i === q.c) b.classList.add('ok');
-    else if (i === picked) b.classList.add('no');
-    else b.classList.add('faded');
-  });
+  paint();
   const row = $('#trow'); if (row) row.classList.add('spent');
 
-  const lead = picked < 0 ? '<b>Time&rsquo;s up.</b> ' : ok ? '<b>Correct.</b> ' : '<b>Not quite.</b> ';
+  const lead = timedOut ? '<b>Time&rsquo;s up.</b> ' : ok ? '<b>Correct.</b> ' : '<b>Not quite.</b> ';
   $('#after').innerHTML = `<div class="why">${lead}${q.why}
     ${q.ref ? `<span class="ref">${esc(q.ref)}</span>` : ''}</div>`;
 
-  fx('qburst', ok ? '✅' : picked < 0 ? '⏱️' : '❌');
+  fx('qburst', ok ? '✅' : timedOut ? '⏱️' : '❌');
   if (a.gain) fx('pfly', '+' + a.gain);
   $('#thint').innerHTML = a.gain
     ? `+${POINTS.perCorrect} correct${a.speed ? ' &middot; +' + a.speed + ' speed' : ' &middot; no speed bonus'}`
@@ -1575,6 +1602,72 @@ function timedAnswer(picked, secs) {
   $('#qNext').disabled = false;
   save();
   qtStartAuto();
+}
+
+/* ---------- type the answer ----------
+   44 of the 486 questions have a bare number for their correct option, so they can
+   be asked without options at all. Multiple choice lets you eliminate your way to
+   an answer you could not have produced; a keypad does not. */
+const NUM_ANS = /^(?:about |approximately |around )?(-?\d[\d,]*(?:\.\d+)?)\s*(°|deg|degrees|kt|NM|ft|kg|lb|mb|hPa|%|min|minutes|m|km|litres?)?\.?$/i;
+function numOf(q) {
+  const txt = (q.opts ? q.opts[q.c] : q.a[q.c]) || '';
+  const m = NUM_ANS.exec(String(txt).trim());
+  return m ? { v: parseFloat(m[1].replace(/,/g, '')), unit: (m[2] || '').trim() } : null;
+}
+const numericPool = () => bank(SUBJECTS.map(s => s.code)).filter(numOf);
+
+function typedPad(n) {
+  return `<div class="numbox">
+      <div class="numv ghost" id="numv">—</div>
+      <div class="numu" id="numu">${n.unit ? esc(n.unit) : 'the number'}</div>
+      <div class="pad" id="pad">
+        ${[1,2,3,4,5,6,7,8,9].map(d => `<button data-k="${d}">${d}</button>`).join('')}
+        <button class="alt" data-k="del">&#9003;</button>
+        <button data-k="0">0</button>
+        <button class="go" data-k="go" disabled>Check</button>
+      </div></div>`;
+}
+function bindTypedPad(secs) {
+  let buf = '';
+  const v = $('#numv'), go = document.querySelector('[data-k="go"]');
+  const paint = () => {
+    v.textContent = buf === '' ? '—' : buf;
+    v.classList.toggle('ghost', buf === '');
+    go.disabled = buf === '';
+  };
+  bind('#pad button', e => {
+    if (QT.locked) return;
+    const k = e.currentTarget.dataset.k;
+    if (k === 'del') buf = buf.slice(0, -1);
+    else if (k === 'go') return timedTyped(buf, secs);
+    else if (buf.length < 6) buf += (k === '.' ? '.' : k);
+    paint();
+  });
+  paint();
+}
+/** raw is null when the clock ran out. */
+function timedTyped(raw, secs) {
+  if (QT.locked) return;
+  const q = Q.qs[Q.at], n = numOf(q), timedOut = raw == null || raw === '';
+  const val = timedOut ? null : parseFloat(String(raw).replace(/,/g, ''));
+  const ok = !timedOut && val === n.v;
+  Q.typedAns = Q.typedAns || {};
+  Q.typedAns[Q.at] = timedOut ? null : raw;
+  /* Kept in the same shape the rest of the app reads, so scoring, the wrong-answer
+     pile and the review screen all keep working. */
+  Q.ans[Q.at] = ok ? q.c : -1;
+  timedSettle(ok, timedOut, secs, () => {
+    const v = $('#numv');
+    v.textContent = timedOut ? '—' : raw;
+    v.classList.remove('ghost');
+    v.classList.add(ok ? 'ok' : 'no');
+    const u = $('#numu');
+    if (!ok && u) {
+      u.style.color = 'var(--green)';
+      u.textContent = `Answer: ${n.v}${n.unit ? ' ' + n.unit : ''}`;
+    }
+    document.querySelectorAll('#pad button').forEach(b => { b.disabled = true; });
+  });
 }
 
 function qtStartAuto() {
@@ -1745,7 +1838,11 @@ VIEWS.quizreview = function (p) {
       <div class="qtext" style="font-size:18.5px;margin:6px 0 12px">${esc(q.q)}</div>
       ${q.opts.map((o, j) => `<div class="opt${j === q.c ? ' ok' : (j === a ? ' no' : '')}">
         <span class="lt">${'ABCD'[j]}</span><span>${esc(o)}</span></div>`).join('')}
-      <div class="why"><b>${a === q.c ? 'You were right.' : (a < 0 ? 'Left blank.' : 'You chose ' + 'ABCD'[a] + '.')}</b>
+      <div class="why"><b>${
+        Q.typedAns && Q.typedAns[i] != null && a !== q.c ? 'You typed ' + esc(Q.typedAns[i]) + '.'
+        : a === q.c ? 'You were right.'
+        : a < 0 ? 'Left blank.'
+        : 'You chose ' + 'ABCD'[a] + '.'}</b>
         ${q.why}${q.ref ? `<span class="ref">${esc(q.ref)}</span>` : ''}</div></div>`);
   });
   html(`<button class="btn grey" style="margin-top:22px" id="dn2">Done</button>`);
