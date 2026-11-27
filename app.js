@@ -192,7 +192,10 @@ const blank = () => ({ lo: {}, subj: {}, read: {}, srs: {}, hist: [], d1: '', d2
   /* progress layer — see POINTS below. pts is per-day so the week chart and the
      leaderboard-free streak can both be read off it; days is kept separately because
      a day you studied but earned nothing is still a day you studied. */
-  pts: {}, days: {}, qbest: {}, badges: {}, passBonus: {}, fast: 0 });
+  pts: {}, days: {}, qbest: {}, badges: {}, passBonus: {}, fast: 0,
+  /* Scheduling for QUESTIONS, separate from srs because a card key and a question
+     key are both "code:index" and would collide. */
+  qsrs: {} });
 
 let P;   // { list: [{id, name}], active: id, theme }
 let S;   // the active profile's progress
@@ -233,6 +236,7 @@ function migrate(old) {
   Object.assign(s.pts, old.pts || {}); Object.assign(s.days, old.days || {});
   Object.assign(s.qbest, old.qbest || {}); Object.assign(s.badges, old.badges || {});
   Object.assign(s.passBonus, old.passBonus || {});
+  Object.assign(s.qsrs, old.qsrs || {});
   if (typeof old.fast === 'number') s.fast = old.fast;
   if (Array.isArray(old.flights)) s.flights = old.flights.slice();
   s.hist = old.hist || []; s.d1 = old.d1 || ''; s.d2 = old.d2 || '';
@@ -1227,19 +1231,53 @@ function prep(q) {
            c: pairs.findIndex(x => x.ok), why: q.why, ref: q.ref };
 }
 
-/** Prefer questions you have seen least, so a small bank does not just repeat. */
-function pickLeastSeen(pool, n) {
+/* ---------------- question scheduling ----------------
+   Cards have had spaced repetition since the start; questions had only a seen
+   count, so a question answered right three weeks ago looked identical to one
+   answered right this morning. That is the flaw the Limits page describes:
+   "you start recognising the wording rather than knowing the answer, and your
+   mock scores drift up while your knowledge does not."
+
+   Three states. `new` has never been answered. `due` is ready to be asked again,
+   so getting it right is evidence. `held` was answered recently enough that
+   getting it right may be recall of the sitting rather than of the subject. */
+function qState(k) {
+  const r = S.qsrs[k];
+  if (r) return r.due <= Date.now() ? 'due' : 'held';
+  // answered before the scheduler existed: seen, but we have no date for it
+  return S.seen[k] ? 'due' : 'new';
+}
+/** Right pushes the next sighting out; wrong brings it back tomorrow. */
+function scheduleQ(k, ok) {
+  const r = S.qsrs[k] || { ease: 2.5, iv: 0, reps: 0 };
+  if (!ok) { r.ease = Math.max(1.3, r.ease - 0.2); r.iv = 0; r.reps = 0; }
+  else { r.iv = r.iv ? Math.min(365, r.iv * r.ease) : 1; r.reps++; }
+  r.due = Date.now() + (ok ? r.iv : 1) * DAY;
+  r.last = Date.now();
+  S.qsrs[k] = r;
+}
+
+/** New first, then whatever is most overdue, then least seen. */
+function pickDue(pool, n) {
+  const rank = { new: 0, due: 1, held: 2 };
   return shuffle(pool)
-    .map(q => ({ q: q, s: S.seen[qKey(q)] || 0 }))
-    .sort((a, b) => a.s - b.s)
+    .map(q => {
+      const k = qKey(q), r = S.qsrs[k];
+      return { q: q, r: rank[qState(k)], due: r ? r.due : 0, s: S.seen[k] || 0 };
+    })
+    .sort((a, b) => a.r - b.r || a.due - b.due || a.s - b.s)
     .slice(0, n).map(x => x.q);
 }
 
 function startQuiz(opt) {
   const pool = opt.pool || bank(opt.codes);
-  const qs = pickLeastSeen(pool, Math.min(opt.n, pool.length)).map(prep);
+  const qs = pickDue(pool, Math.min(opt.n, pool.length)).map(prep);
   Q = { qs: qs, at: 0, ans: new Array(qs.length).fill(-1), mode: opt.mode, title: opt.title,
         t0: Date.now(), codes: opt.codes, drill: !!opt.drill, typed: !!opt.typed, pick: {},
+        /* captured BEFORE this attempt reschedules anything: which of these were
+           new or overdue, and so count as evidence rather than recall */
+        fresh: qs.map(q => qState(qKey(q)) !== 'held'),
+        shown: {},
         opt: opt,     // kept so "Try again" restarts the same KIND of quiz, pool and all
         /* base and speed are what the answers were worth; banked is what actually
            went in after each question's previous best was taken off. */
@@ -1345,7 +1383,7 @@ VIEWS.quiz = function () {
 /** A mock that draws an equal number from every subject. */
 function startBalanced(per, mode, title) {
   let qs = [];
-  SUBJECTS.forEach(s => { qs = qs.concat(pickLeastSeen(bank([s.code]), per)); });
+  SUBJECTS.forEach(s => { qs = qs.concat(pickDue(bank([s.code]), per)); });
   shuffle(qs);
   Q = { qs: qs.map(prep), at: 0, ans: new Array(qs.length).fill(-1), mode: mode, title: title,
         t0: Date.now(), codes: SUBJECTS.map(s => s.code), drill: false };
@@ -1362,6 +1400,7 @@ function mistakePool() {
 VIEWS.quizrun = function () {
   if (Q.mode === 'timed' || richType(Q.qs[Q.at])) return richRun();
   const q = Q.qs[Q.at], n = Q.qs.length;
+  Q.shown[Q.at] = 1;
   const chosen = Q.ans[Q.at];
   const reveal = Q.mode === 'practice' && chosen >= 0;
   navbar(Q.title, `<button id="qQuit" style="color:var(--blue)">End</button>`);
@@ -1422,12 +1461,17 @@ VIEWS.quizrun = function () {
 function finishQuiz() {
   clearInterval(QCLK);
   qtClear();
-  // remember what was got wrong, so it can be drilled later
+  /* Remember what was got wrong, so it can be drilled later, and push the next
+     sighting out. Only for questions actually reached: ending a quiz early used
+     to mark every question you never saw as wrong, which filled Drill my
+     mistakes with questions you had not been asked. */
   Q.qs.forEach((q, i) => {
-    const k = qKey(q);
+    if (!Q.shown[i]) return;
+    const k = qKey(q), ok = Q.ans[i] === q.c;
     S.seen[k] = (S.seen[k] || 0) + 1;
-    if (Q.ans[i] === q.c) { if (S.wrong[k]) { S.wrong[k]--; if (!S.wrong[k]) delete S.wrong[k]; } }
+    if (ok) { if (S.wrong[k]) { S.wrong[k]--; if (!S.wrong[k]) delete S.wrong[k]; } }
     else S.wrong[k] = (S.wrong[k] || 0) + 1;
+    scheduleQ(k, ok);
   });
   const correct = Q.qs.reduce((a, q, i) => a + (Q.ans[i] === q.c ? 1 : 0), 0);
   Q.correct = correct;
@@ -1521,6 +1565,7 @@ const richType = q => !!(q.diag || (Q.typed && numOf(q)));
  */
 function richRun() {
   const q = Q.qs[Q.at], n = Q.qs.length, secs = timeFor(q);
+  Q.shown[Q.at] = 1;
   const timed = Q.mode === 'timed';
   const dq = q.diag || null;                       // tap a region of a drawing
   const num = !dq && Q.typed ? numOf(q) : null;    // or type the number
@@ -1863,6 +1908,33 @@ VIEWS.quizres = function () {
           ? 'Each question had its own clock, which is tighter than a real paper and '
             + 'meant to be. A paper gives you about ' + Math.round(SECS_PER_Q / 60 * 10) / 10 + ' min a question.'
           : 'This was practice mode, so it was untimed.'}</div>`);
+  }
+
+  /* The honest number. A question answered right a few days ago may be recall of
+     the sitting rather than of the subject, so it is separated out: what predicts
+     the exam is how you did on the ones that were new or overdue. */
+  {
+    const idx = Q.qs.map((q, i) => i).filter(i => Q.shown[i]);
+    const ev = idx.filter(i => Q.fresh[i]), rec = idx.filter(i => !Q.fresh[i]);
+    const got = a => a.filter(i => Q.ans[i] === Q.qs[i].c).length;
+    if (ev.length && rec.length) {
+      const e = got(ev), r = got(rec);
+      html(`<div class="note" style="margin-top:12px">
+        <b>${e} of ${ev.length} on the ones that count</b>
+        Those were new to you or overdue for review. The other ${rec.length}
+        you answered recently — you got ${r} — so getting them right may be
+        remembering the question rather than knowing the answer.</div>`);
+    } else if (ev.length === idx.length && idx.length) {
+      html(`<div class="note b" style="margin-top:12px">
+        <b>All ${idx.length} were new or overdue</b>
+        None of these were fresh in your memory from a recent sitting, so this
+        score is worth taking at face value.</div>`);
+    } else if (rec.length === idx.length && idx.length) {
+      html(`<div class="note o" style="margin-top:12px">
+        <b>You answered all ${idx.length} of these recently</b>
+        Treat this score as close to meaningless — it mostly measures how well you
+        remember the questions. Come back when they are due.</div>`);
+    }
   }
 
   // per-subject breakdown when the quiz spanned more than one
