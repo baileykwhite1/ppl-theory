@@ -1484,10 +1484,11 @@ VIEWS.quiz = function () {
 function startBalanced(per, mode, title) {
   let qs = [];
   SUBJECTS.forEach(s => { qs = qs.concat(pickDue(bank([s.code]), per)); });
-  shuffle(qs);
-  Q = { qs: qs.map(prep), at: 0, ans: new Array(qs.length).fill(-1), mode: mode, title: title,
-        t0: Date.now(), codes: SUBJECTS.map(s => s.code), drill: false };
-  go('quizrun');
+  /* Goes through startQuiz rather than building Q itself. It used to build its
+     own, which meant every field added to Q since was missing here and the view
+     threw on the first render. One constructor, one place to keep in step. */
+  startQuiz({ codes: SUBJECTS.map(s => s.code), pool: shuffle(qs),
+              n: qs.length, mode: mode, title: title });
 }
 
 /** Questions previously answered wrong, worst first. */
@@ -2053,8 +2054,11 @@ function parseMetar(raw) {
   if (t.length < 3) return null;
   const out = { station: null, wind: null, vis: null, cloud: null, temp: null,
                 dew: null, qnh: null, cavok: false, raw: raw.trim() };
-  if (/^[A-Z]{4}$/.test(t[0])) out.station = t[0];
-  let i = out.station ? 1 : 0;
+  // real reports often open with the METAR or SPECI keyword; the wind, visibility
+  // and cloud groups are positional, so everything shifts if it is not skipped
+  let i = 0;
+  if (t[i] === 'METAR' || t[i] === 'SPECI') i++;
+  if (/^[A-Z]{4}$/.test(t[i])) { out.station = t[i]; i++; }
   if (/^\d{6}Z$/.test(t[i])) i++;
   if (t[i] === 'AUTO' || t[i] === 'COR') i++;
   const m = /^(\d{3}|VRB)(\d{2,3})(?:G(\d{2,3}))?(KT|MPS)$/.exec(t[i] || '');
@@ -2069,7 +2073,8 @@ function parseMetar(raw) {
   else if (/^\d{4}$/.test(t[i] || '')) { out.vis = +t[i]; i++; }
   const layers = [];
   t.forEach(tok => {
-    const c = /^(FEW|SCT|BKN|OVC)(\d{3})(CB|TCU)?$/.exec(tok);
+    // an automatic station reports the amount and base but not the type: OVC003///
+    const c = /^(FEW|SCT|BKN|OVC)(\d{3})(CB|TCU|\/\/\/)?$/.exec(tok);
     if (c) layers.push({ code: c[1], ft: +c[2] * 100 });
     if (/^(NSC|NCD|SKC|CLR)$/.test(tok) && out.cloud == null) out.cloud = tok;
   });
