@@ -1302,8 +1302,8 @@ const qKey = q => q.code + ':' + q.i;
 
 /** Present a bank question with its options shuffled, keeping its identity. */
 function prep(q) {
-  // tap-the-diagram and worked problems have no options to shuffle
-  if (q.diag || q.work) return Object.assign({}, q);
+  // these carry their own answer, so there are no options to shuffle
+  if (q.diag || q.work || q.metar) return Object.assign({}, q);
   const pairs = q.a.map((t, i) => ({ t: t, ok: i === q.c }));
   shuffle(pairs);
   return { code: q.code, i: q.i, q: q.q, opts: pairs.map(x => x.t),
@@ -1422,6 +1422,11 @@ VIEWS.quiz = function () {
       <div class="tx"><b>Problems on the real tools</b><i>${WORK.length} worked questions —
         the navigation computer, the chart and the loading sheet, with fresh numbers each
         time. Untimed, because you have to go and work them</i></div><div class="chev">&#8250;</div></button>
+    <button class="row" id="tMetar"><div class="ic" style="--c:var(--indigo)">&#9729;</div>
+      <div class="tx"><b>Decode a METAR</b><i>${S.field
+        ? 'Today&rsquo;s report for ' + esc(S.field) + ' where there is one, otherwise an example'
+        : 'A real report, group by group'} — what it says, not whether to go</i></div>
+      <div class="chev">&#8250;</div></button>
   </div>
   <div class="tiny" style="margin:8px 0 0 4px">Answers lock, and running out of time scores
     the question wrong. Questions with working to do get a longer clock.</div>`);
@@ -1441,6 +1446,11 @@ VIEWS.quiz = function () {
     const pool = workPool();
     startQuiz({ codes: [...new Set(pool.map(q => q.code))], pool: pool,
                 n: pool.length, mode: 'practice', title: 'Work it out' });
+  };
+  $('#tMetar').onclick = () => {
+    const pool = metarPool();
+    if (!pool.length) { alertish('No report to decode just now — try again when you are online.'); return; }
+    startQuiz({ codes: ['050'], pool: pool, n: pool.length, mode: 'practice', title: 'Decode a METAR' });
   };
 
   html('<h2 class="sec">Single-subject mock</h2><div class="grp">' + SUBJECTS.map(s => {
@@ -1646,7 +1656,7 @@ function fx(cls, txt) {
 }
 
 /** Which questions need the rich renderer rather than the plain options list. */
-const richType = q => !!(q.diag || q.work || (Q.typed && numOf(q)));
+const richType = q => !!(q.diag || q.work || q.metar || (Q.typed && numOf(q)));
 /** An explicit answer where the question carries one, else parsed from the options. */
 const numFor = q => q.num || (Q.typed ? numOf(q) : null);
 
@@ -1697,7 +1707,7 @@ function richRun() {
       <div class="tbar"><i id="tfill" style="width:100%"></i></div>
       <span class="tlbl" id="tlbl">+${POINTS.speedMax} bonus</span>
     </div>` : ''}
-    <div class="qtext">${dq || q.work ? q.q : esc(q.q)}</div>
+    <div class="qtext">${dq || q.work || q.metar ? q.q : esc(q.q)}</div>
     ${q.work ? `<button class="btn sec sm" id="qTool" style="margin-bottom:10px">
       Open ${esc(q.work.label)} &#8599;</button>` : ''}
     ${dq ? diagMarkup(dq)
@@ -1846,7 +1856,7 @@ function typedPad(n) {
       <div class="numu" id="numu">${n.unit ? esc(n.unit) : 'the number'}</div>
       <div class="pad" id="pad">
         ${[1,2,3,4,5,6,7,8,9].map(d => `<button data-k="${d}">${d}</button>`).join('')}
-        <button data-k=".">.</button>
+        <button data-k="${n.neg ? 'neg' : '.'}">${n.neg ? '&plusmn;' : '.'}</button>
         <button data-k="0">0</button>
         <button class="alt" data-k="del">&#9003;</button>
         <button class="go" data-k="go" disabled>Check</button>
@@ -1867,7 +1877,8 @@ function bindTypedPad(secs, done) {
     if (k === 'del') buf = buf.slice(0, -1);
     else if (k === 'go') return answerTyped(buf, secs);
     else if (k === '.') { if (buf.indexOf('.') < 0 && buf) buf += '.'; }   // one point, not leading
-    else if (buf.length < 6) buf += k;
+    else if (k === 'neg') buf = buf[0] === '-' ? buf.slice(1) : '-' + buf;   // M03 is minus three
+    else if (buf.length < 7) buf += k;
     paint();
   });
   paint();
@@ -2013,6 +2024,113 @@ function workPool() {
                q: g.q, why: g.why, ref: 'Worked on ' + t.label,
                num: { v: g.v, unit: g.unit, tol: g.tol, mod360: !!g.mod360 } });
   });
+  return out;
+}
+
+/* ---------- decode a METAR ----------
+   Decoding only. The weather view already says never to treat one number as a
+   go/no-go, and the Limits page says nothing here is a recommendation, so these
+   ask what the groups MEAN and never whether you should fly.
+
+   It reads the real observation for your airfield when there is one, and falls
+   back to these examples when there is not, or when you are offline. */
+const METAR_FIXTURES = [
+  'EGLL 271350Z 25012KT 9999 FEW035 12/07 Q1015',
+  'EGKK 271420Z 18015G27KT 6000 -RA BKN008 OVC012 09/08 Q0998',
+  'EGPF 270950Z 30008KT 3000 BR SCT004 02/02 Q1030',
+  'EGNX 271250Z 00000KT 9999 NSC M03/M06 Q1033',
+  'EGSH 271320Z 09010KT 1200 FG OVC002 05/05 Q1012',
+  'EGBB 271420Z AUTO 21018G30KT 180V240 9999 BKN025 11/06 Q1004'
+];
+
+/**
+ * Only the groups that can be read with certainty. Anything it is unsure of stays
+ * null, and no question is ever asked about a null.
+ */
+function parseMetar(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const t = raw.trim().toUpperCase().replace(/=$/, '').split(/\s+/);
+  if (t.length < 3) return null;
+  const out = { station: null, wind: null, vis: null, cloud: null, temp: null,
+                dew: null, qnh: null, cavok: false, raw: raw.trim() };
+  if (/^[A-Z]{4}$/.test(t[0])) out.station = t[0];
+  let i = out.station ? 1 : 0;
+  if (/^\d{6}Z$/.test(t[i])) i++;
+  if (t[i] === 'AUTO' || t[i] === 'COR') i++;
+  const m = /^(\d{3}|VRB)(\d{2,3})(?:G(\d{2,3}))?(KT|MPS)$/.exec(t[i] || '');
+  if (m) {
+    const kt = x => m[4] === 'KT' ? +x : Math.round(+x * 1.94384);
+    out.wind = { dir: m[1] === 'VRB' ? 'VRB' : +m[1], spd: kt(m[2]),
+                 gust: m[3] ? kt(m[3]) : null, calm: m[1] === '000' && +m[2] === 0 };
+    i++;
+    if (/^\d{3}V\d{3}$/.test(t[i] || '')) i++;
+  }
+  if (t[i] === 'CAVOK') { out.cavok = true; out.vis = 9999; out.cloud = 'CAVOK'; i++; }
+  else if (/^\d{4}$/.test(t[i] || '')) { out.vis = +t[i]; i++; }
+  const layers = [];
+  t.forEach(tok => {
+    const c = /^(FEW|SCT|BKN|OVC)(\d{3})(CB|TCU)?$/.exec(tok);
+    if (c) layers.push({ code: c[1], ft: +c[2] * 100 });
+    if (/^(NSC|NCD|SKC|CLR)$/.test(tok) && out.cloud == null) out.cloud = tok;
+  });
+  if (layers.length) { layers.sort((a, b) => a.ft - b.ft); out.cloud = layers[0]; }
+  t.forEach(tok => {
+    const d = /^(M?\d{2})\/(M?\d{2})$/.exec(tok);
+    if (d && out.temp === null) {
+      out.temp = (d[1][0] === 'M' ? -1 : 1) * +d[1].replace('M', '');
+      out.dew  = (d[2][0] === 'M' ? -1 : 1) * +d[2].replace('M', '');
+    }
+  });
+  t.forEach(tok => {
+    const q = /^Q(\d{4})$/.exec(tok); if (q && out.qnh === null) out.qnh = +q[1];
+    const a = /^A(\d{4})$/.exec(tok); if (a && out.qnh === null) out.qnh = Math.round(+a[1] / 100 * 33.8639);
+  });
+  return out;
+}
+
+const CLOUD_WORD = { FEW: 'few, one to two oktas', SCT: 'scattered, three to four oktas',
+                     BKN: 'broken, five to seven oktas', OVC: 'overcast, eight oktas' };
+
+/** One decode question per group that parsed, from a live METAR or an example. */
+function metarPool() {
+  const live = (WX.data && WX.data.source === 'metar' && WX.data.raw) ? WX.data.raw : null;
+  const raw = live || rpick(METAR_FIXTURES);
+  const d = parseMetar(raw);
+  if (!d) return [];
+  const head = `<div class="mraw">${esc(d.raw)}</div>`;
+  const where = live ? 'the current observation for ' + esc(d.station || S.field)
+                     : 'an example report';
+  const out = [], add = (id, q, v, unit, why, extra) => out.push(Object.assign({
+    code: '050', i: 'm' + id, metar: true, opts: [], c: 0,
+    q: head + q, why: why, ref: 'Decoded from ' + where,
+    num: Object.assign({ v: v, unit: unit, tol: 0 }, extra || {}) }));
+
+  if (d.wind && d.wind.dir !== 'VRB' && !d.wind.calm) {
+    add('wdir', 'Which direction is the wind from, in degrees?', d.wind.dir, '° true',
+      `<b>${pad(d.wind.dir, 3)}°</b>. A METAR gives wind in degrees <b>true</b>; the tower gives `
+      + 'it in degrees magnetic.', { mod360: true });
+    add('wspd', 'What is the wind speed, in knots?', d.wind.spd, 'kt',
+      `<b>${d.wind.spd} kt</b>${d.wind.gust ? `, gusting ${d.wind.gust} kt — the G group` : ''}.`);
+  }
+  if (d.vis != null && !d.cavok) {
+    add('vis', 'What is the visibility, in metres?', d.vis, 'm',
+      d.vis >= 9999 ? '<b>9999</b> means ten kilometres or more, not 9,999 metres exactly.'
+                    : `<b>${d.vis.toLocaleString()} m</b>, reported in metres.`);
+  }
+  if (d.cloud && typeof d.cloud === 'object') {
+    add('cld', 'What is the base of the lowest cloud layer, in feet?', d.cloud.ft, 'ft',
+      `<b>${d.cloud.ft.toLocaleString()} ft</b> — ${d.cloud.code}${pad(d.cloud.ft / 100, 3)} is `
+      + `${CLOUD_WORD[d.cloud.code]} at ${d.cloud.ft / 100} hundred feet <b>above aerodrome level</b>.`);
+  }
+  if (d.temp != null) {
+    add('temp', 'What is the temperature, in °C?', d.temp, '°C',
+      `<b>${d.temp}°C</b>${d.temp < 0 ? ' — the M prefix means minus' : ''}, with a dew point of `
+      + `${d.dew}°C. The spread is ${Math.abs(d.temp - d.dew)}°C.`, { neg: true });
+  }
+  if (d.qnh != null) {
+    add('qnh', 'What is the QNH, in hectopascals?', d.qnh, 'hPa',
+      `<b>${d.qnh} hPa</b>. Q is hectopascals; an A group would be inches of mercury.`);
+  }
   return out;
 }
 
