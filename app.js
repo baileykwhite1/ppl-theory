@@ -568,6 +568,8 @@ function render() {
   const top = stack[stack.length - 1];
   APP.scrollTop = 0;
   APP.innerHTML = '';
+  // any countdown belongs to the view that drew it; the next view starts its own
+  qtClear();
   VIEWS[top.v](top.p || {});
   const root = TABS.indexOf(stack[0].v) >= 0 ? stack[0].v : 'home';
   document.querySelectorAll('#tabs button').forEach(b =>
@@ -1168,7 +1170,10 @@ function startQuiz(opt) {
   const pool = opt.pool || bank(opt.codes);
   const qs = pickLeastSeen(pool, Math.min(opt.n, pool.length)).map(prep);
   Q = { qs: qs, at: 0, ans: new Array(qs.length).fill(-1), mode: opt.mode, title: opt.title,
-        t0: Date.now(), codes: opt.codes, drill: !!opt.drill };
+        t0: Date.now(), codes: opt.codes, drill: !!opt.drill,
+        /* base and speed are what the answers were worth; banked is what actually
+           went in after each question's previous best was taken off. */
+        award: { base: 0, speed: 0, banked: 0, pass: 0 } };
   go('quizrun');
 }
 
@@ -1209,6 +1214,20 @@ VIEWS.quiz = function () {
   $('#m45').onclick = () => startBalanced(5, 'exam', 'All-subject mock');
   $('#m30').onclick = () => startQuiz({ codes: SUBJECTS.map(s => s.code), n: 30, mode: 'practice', title: 'Mixed practice' });
   $('#m10').onclick = () => startQuiz({ codes: SUBJECTS.map(s => s.code), n: 10, mode: 'practice', title: 'Quick ten' });
+
+  /* Timed is its own thing, not a setting on the others: the clock is per question
+     and it does take the question away, which exam mode deliberately never does. */
+  html(`<h2 class="sec">Against the clock</h2><div class="grp">
+    <button class="row" id="t10"><div class="ic" style="--c:var(--orange)">&#9201;</div>
+      <div class="tx"><b>Timed ten</b><i>A clock on every question, and a speed bonus
+        for answering while you still know it</i></div><div class="chev">&#8250;</div></button>
+    <button class="row" id="t20"><div class="ic" style="--c:var(--orange)">20</div>
+      <div class="tx"><b>Timed twenty</b><i>Longer, same pressure</i></div><div class="chev">&#8250;</div></button>
+  </div>
+  <div class="tiny" style="margin:8px 0 0 4px">Answers lock, and running out of time scores
+    the question wrong. Questions with working to do get a longer clock.</div>`);
+  $('#t10').onclick = () => startQuiz({ codes: SUBJECTS.map(s => s.code), n: 10, mode: 'timed', title: 'Timed ten' });
+  $('#t20').onclick = () => startQuiz({ codes: SUBJECTS.map(s => s.code), n: 20, mode: 'timed', title: 'Timed twenty' });
 
   html('<h2 class="sec">Single-subject mock</h2><div class="grp">' + SUBJECTS.map(s => {
     const m = META[s.code], b = S.best[s.code];
@@ -1255,6 +1274,7 @@ function mistakePool() {
 }
 
 VIEWS.quizrun = function () {
+  if (Q.mode === 'timed') return timedRun();
   const q = Q.qs[Q.at], n = Q.qs.length;
   const chosen = Q.ans[Q.at];
   const reveal = Q.mode === 'practice' && chosen >= 0;
@@ -1315,6 +1335,7 @@ VIEWS.quizrun = function () {
 
 function finishQuiz() {
   clearInterval(QCLK);
+  qtClear();
   // remember what was got wrong, so it can be drilled later
   Q.qs.forEach((q, i) => {
     const k = qKey(q);
@@ -1332,9 +1353,212 @@ function finishQuiz() {
     const c = Q.codes[0];
     if (S.best[c] == null || Q.pct > S.best[c]) S.best[c] = Q.pct;
   }
+
+  /* Timed mode has already scored each question as it was answered, because the
+     speed bonus needs the clock that was running at the time. The other modes
+     score here, with no speed component. */
+  Q.award = Q.award || { base: 0, speed: 0, banked: 0, pass: 0 };
+  if (Q.mode !== 'timed') {
+    Q.qs.forEach((q, i) => {
+      const ok = Q.ans[i] === q.c;
+      const a = awardQuestion(q, ok, null, 0);
+      Q.award.base += ok ? POINTS.perCorrect : 0;
+      Q.award.banked += a.gain;
+    });
+  }
+  const pass = Q.pct >= PASS_MARK;
+  Q.award.pass = (pass && Q.codes.length === 1) ? awardPass(Q.codes[0], Q.qs.length) : 0;
+  Q.award.total = Q.award.banked + Q.award.pass;
+  /* What the answers were worth less what was banked: points you had already
+     earned on these same questions. Shown so the total is never a mystery. */
+  Q.award.held = Q.award.base + Q.award.speed - Q.award.banked;
+  Q.newBadges = checkBadges({ passed: pass, pct: Q.pct, n: Q.qs.length });
+
   save();
   stack.pop();            // drop quizrun so Back from results lands sensibly
   go('quizres');
+}
+
+/* ---------------------------- timed mode ----------------------------
+   The one mode where the clock can take a question away from you. Practice stays
+   untimed; exam keeps its whole-paper clock that never stops you.
+
+   The view is NOT re-rendered when an answer is picked — re-rendering would
+   restart the countdown — so the answered state is patched into the DOM in place.
+   Next then advances by itself after ten seconds unless you touch the screen. */
+
+const AUTO_NEXT = 10;
+const QT = { t: null, end: 0, total: 1, auto: null, autoEnd: 0, locked: false };
+function qtStop() { clearInterval(QT.t); QT.t = null; }
+function qtStopAuto() { clearInterval(QT.auto); QT.auto = null; }
+function qtClear() { qtStop(); qtStopAuto(); }
+
+/* Questions with working to do get a longer clock. Word count alone would give
+   "magnetic heading 040, relative bearing 060" 35 seconds against the real
+   paper's 90, because the arithmetic is not in the word count. */
+const CALC_RE = /(1 in 60|relative bearing|magnetic bearing|true bearing|bearing to the|safety altitude|ground roll|take-?off run|landing distance|centre of gravity|\bCG\b|pressure altitude|density altitude|fuel required|fuel burn|\bmoment\b)/i;
+const CALC_NUM = /\b\d[\d,.]*\s*(NM|kt|ft|kg|lb|mb|hPa|%|min|litres?|USG)\b/gi;
+/* Either a named piece of working, or two or more figures with units to put
+   together. Eight questions in the bank qualify; being generous on a ninth that
+   turns out to be recall costs nothing, being stingy on a real calculation does. */
+const isCalcQ = q => (CALC_RE.test(q.q) && /\d/.test(q.q))
+  || (q.q.match(CALC_NUM) || []).length >= 2;
+function timeFor(q) {
+  const w = (q.q + ' ' + q.opts.join(' ')).split(/\s+/).length;
+  const base = w <= 25 ? 35 : w <= 45 ? 45 : w <= 70 ? 60 : 75;
+  return base + (isCalcQ(q) ? 45 : 0);
+}
+const qtLeft = () => QT.end ? Math.max(0, Math.min(1, (QT.end - Date.now()) / QT.total)) : 0;
+
+/** One-shot visual: a tick/cross burst, or the points flying up. */
+function fx(cls, txt) {
+  let el = document.querySelector('.' + cls);
+  if (!el) { el = document.createElement('div'); el.className = cls; document.body.appendChild(el); }
+  el.textContent = txt;
+  el.classList.remove('go'); void el.offsetWidth; el.classList.add('go');
+}
+
+function timedRun() {
+  const q = Q.qs[Q.at], n = Q.qs.length, secs = timeFor(q);
+  QT.locked = false;
+  navbar(Q.title, `<button id="qQuit" style="color:var(--blue)">End</button>`);
+  $('#qQuit').onclick = () => {
+    qtClear();
+    askConfirm({ title: 'End this quiz?',
+      body: 'Your answers so far will be scored, and any you have not reached count as blank.',
+      yes: 'End and score' }, finishQuiz);
+  };
+
+  html(`<div class="qwrap">
+    <div class="qmeta"><span>Question ${Q.at + 1} of ${n}</span>
+      <span style="color:var(--${META[q.code].c})">${esc(byCode[q.code].name)}</span></div>
+    <div class="pbar"><i style="width:${Q.at / n * 100}%"></i></div>
+    <div class="trow" id="trow">
+      <div class="tring"><svg viewBox="0 0 36 36" aria-hidden="true">
+        <circle class="tbg" cx="18" cy="18" r="15.9"/>
+        <circle class="tfg" cx="18" cy="18" r="15.9" stroke-dashoffset="0"/></svg>
+        <b id="tnum">${secs}</b></div>
+      <div class="tbar"><i id="tfill" style="width:100%"></i></div>
+      <span class="tlbl" id="tlbl">+${POINTS.speedMax} bonus</span>
+    </div>
+    <div class="qtext">${esc(q.q)}</div>
+    <div id="opts">${q.opts.map((o, i) =>
+      `<button class="opt" data-o="${i}"><span class="lt">${'ABCD'[i]}</span><span>${esc(o)}</span></button>`
+    ).join('')}</div>
+    <div id="after"></div>
+  </div>`);
+
+  html(`<div class="qfoot">
+    <button class="btn auto" id="qNext" disabled><i class="autofill"></i>
+      <span>${Q.at === n - 1 ? 'Finish' : 'Next'}</span></button>
+    <div class="thint" id="thint">No going back — your answer locks</div></div>`);
+
+  bind('[data-o]', e => timedAnswer(+e.currentTarget.dataset.o, secs));
+  $('#qNext').onclick = timedNext;
+  qtStart(secs);
+}
+
+function qtStart(secs) {
+  qtStop();
+  QT.total = secs * 1000;
+  QT.end = Date.now() + QT.total;
+  const row = $('#trow'), num = $('#tnum'), fill = $('#tfill'), lbl = $('#tlbl');
+  const fg = row.querySelector('.tfg');
+  let last = null;
+  const tick = () => {
+    if (!document.body.contains(row)) { qtStop(); return; }
+    const left = Math.max(0, QT.end - Date.now()), frac = left / QT.total, sec = Math.ceil(left / 1000);
+    if (sec !== last) {
+      num.textContent = sec;
+      num.classList.remove('bump'); void num.offsetWidth; num.classList.add('bump');
+      last = sec;
+    }
+    fg.setAttribute('stroke-dashoffset', String(100 - frac * 100));
+    fill.style.width = (frac * 100) + '%';
+    row.classList.toggle('t-mid', frac <= 0.5 && left > 5000);
+    row.classList.toggle('t-low', left <= 5000);
+    const b = speedBonus(frac, secs);
+    lbl.textContent = b ? '+' + b + ' bonus' : 'no bonus';
+    lbl.style.color = b ? 'var(--green)' : '';
+    if (left === 0) { qtStop(); timedAnswer(-1, secs); }
+  };
+  tick();
+  QT.t = setInterval(tick, 100);
+}
+
+/** picked is -1 when the clock ran out. */
+function timedAnswer(picked, secs) {
+  if (QT.locked) return;
+  QT.locked = true;
+  const left = qtLeft();
+  qtStop();
+  const q = Q.qs[Q.at], ok = picked === q.c;
+  Q.ans[Q.at] = picked;
+  const a = awardQuestion(q, ok, left, secs);
+  Q.award.base += ok ? POINTS.perCorrect : 0;
+  Q.award.speed += a.speed;
+  Q.award.banked += a.gain;
+
+  document.querySelectorAll('.opt').forEach(b => {
+    const i = +b.dataset.o;
+    b.disabled = true;
+    if (i === q.c) b.classList.add('ok');
+    else if (i === picked) b.classList.add('no');
+    else b.classList.add('faded');
+  });
+  const row = $('#trow'); if (row) row.classList.add('spent');
+
+  const lead = picked < 0 ? '<b>Time&rsquo;s up.</b> ' : ok ? '<b>Correct.</b> ' : '<b>Not quite.</b> ';
+  $('#after').innerHTML = `<div class="why">${lead}${q.why}
+    ${q.ref ? `<span class="ref">${esc(q.ref)}</span>` : ''}</div>`;
+
+  fx('qburst', ok ? '✅' : picked < 0 ? '⏱️' : '❌');
+  if (a.gain) fx('pfly', '+' + a.gain);
+  $('#thint').innerHTML = a.gain
+    ? `+${POINTS.perCorrect} correct${a.speed ? ' &middot; +' + a.speed + ' speed' : ' &middot; no speed bonus'}`
+    : ok ? `You have already banked ${a.had} on this one — beat that to earn more`
+         : 'No points for this one';
+  $('#qNext').disabled = false;
+  save();
+  qtStartAuto();
+}
+
+function qtStartAuto() {
+  qtStopAuto();
+  QT.autoEnd = Date.now() + AUTO_NEXT * 1000;
+  const btn = $('#qNext');
+  const lbl = btn.querySelector('span'), bar = btn.querySelector('.autofill');
+  const base = Q.at === Q.qs.length - 1 ? 'Finish' : 'Next';
+  const paint = () => {
+    if (!document.body.contains(btn)) { qtStopAuto(); return; }
+    const left = Math.max(0, (QT.autoEnd - Date.now()) / 1000);
+    lbl.textContent = base + ' · ' + Math.ceil(left);
+    bar.style.width = ((1 - left / AUTO_NEXT) * 100) + '%';
+    if (left <= 0) { qtStopAuto(); timedNext(); }
+  };
+  paint();
+  QT.auto = setInterval(paint, 100);
+}
+
+/** Reading the explanation should never cost you the page. */
+function qtCancelAuto() {
+  if (!QT.auto) return;
+  qtStopAuto();
+  const btn = $('#qNext'); if (!btn) return;
+  btn.querySelector('span').textContent = Q.at === Q.qs.length - 1 ? 'Finish' : 'Next';
+  btn.querySelector('.autofill').style.width = '0';
+}
+document.addEventListener('pointerdown', e => {
+  if (!QT.auto) return;
+  if (e.target && e.target.closest && e.target.closest('#qNext')) return;
+  qtCancelAuto();
+}, true);
+
+function timedNext() {
+  qtClear();
+  if (Q.at === Q.qs.length - 1) return finishQuiz();
+  Q.at++;
+  render();
 }
 
 VIEWS.quizres = function () {
@@ -1576,6 +1800,10 @@ VIEWS.cardrun = function () {
       const g = +e.currentTarget.dataset.g;
       const isNew = !S.srs[c.key];
       grade(c.key, g);
+      /* Once per card per day. "Again" pushes the card back into the session, so
+         paying per grading would pay you to keep pressing Again. */
+      const pts = awardCard(c.key);
+      if (pts) fx('pfly', '+' + pts);
       if (isNew) { const k = todayKey(); S.newToday[k] = (S.newToday[k] || 0) + 1; }
       CARD.q.shift();
       if (g === 1) { CARD.q.push(c); CARD.again++; CARD.total++; }
