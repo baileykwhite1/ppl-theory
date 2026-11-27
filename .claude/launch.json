@@ -1,6 +1,7 @@
 {
   "version": "0.0.1",
   "configurations": [
-    { "name": "diagprev", "runtimeExecutable": "python3", "runtimeArgs": ["-m","http.server","8791","--directory",".claude/scratch/rev/_tmp"], "port": 8791 }
+    { "name": "diagprev", "runtimeExecutable": "python3", "runtimeArgs": ["-m","http.server","8791","--directory",".claude/scratch/rev/_tmp"], "port": 8791 },
+    { "name": "app", "runtimeExecutable": "python3", "runtimeArgs": [".claude/serve.py","8792"], "port": 8792 }
   ]
 }

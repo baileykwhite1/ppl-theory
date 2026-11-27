@@ -1585,7 +1585,10 @@ VIEWS.quizres = function () {
               + Math.round(budget / 60) + ' min allowance.'
             : 'Inside the ' + Math.round(budget / 60) + ' min allowance, with '
               + Math.round((budget - Q.secs) / 60) + ' min to spare.')
-        : 'This was practice mode, so it was untimed.'}</div>`);
+        : Q.mode === 'timed'
+          ? 'Each question had its own clock, which is tighter than a real paper and '
+            + 'meant to be. A paper gives you about ' + Math.round(SECS_PER_Q / 60 * 10) / 10 + ' min a question.'
+          : 'This was practice mode, so it was untimed.'}</div>`);
   }
 
   // per-subject breakdown when the quiz spanned more than one
@@ -1602,6 +1605,59 @@ VIEWS.quizres = function () {
         <div class="pbar" style="margin-top:7px"><i style="width:${p}%;background:var(--${p >= PASS_MARK ? 'green' : 'orange'})"></i></div></div>
         <div class="val">${p}%</div></div>`;
     }).join('') + '</div>');
+  }
+
+  // --- what this attempt paid, and why it paid that
+  {
+    const a = Q.award || { base: 0, speed: 0, banked: 0, pass: 0, held: 0, total: 0 };
+    const rows = [];
+    rows.push(`<div class="row"><div class="ic" style="--c:var(--blue)">+</div>
+      <div class="tx"><b>Correct answers</b><i>${Q.correct} &times; ${POINTS.perCorrect}</i></div>
+      <div class="val">${a.base ? '+' + a.base : '—'}</div></div>`);
+    if (Q.mode === 'timed') {
+      rows.push(`<div class="row"><div class="ic" style="--c:var(--orange)">&#9201;</div>
+        <div class="tx"><b>Speed bonus</b><i>${a.speed ? 'Answered while you still knew it'
+          : 'Nothing inside the bonus window'}</i></div>
+        <div class="val">${a.speed ? '+' + a.speed : '—'}</div></div>`);
+    }
+    /* The one number that needs explaining: points these questions had already
+       paid you on an earlier attempt, which is what stops a reshuffled quiz being
+       an infinite tap. */
+    if (a.held > 0) {
+      rows.push(`<div class="row"><div class="ic" style="--c:var(--tx3)">&minus;</div>
+        <div class="tx"><b>Already banked</b><i>Earned on these questions before — only
+          beating your old answer pays again</i></div>
+        <div class="val" style="color:var(--tx2)">&minus;${a.held}</div></div>`);
+    }
+    if (a.pass) {
+      rows.push(`<div class="row"><div class="ic" style="--c:var(--green)">&#9733;</div>
+        <div class="tx"><b>First pass of ${esc(byCode[Q.codes[0]].name)}</b><i>Once per subject</i></div>
+        <div class="val">+${a.pass}</div></div>`);
+    }
+    rows.push(`<div class="row"><div class="ic" style="--c:var(--tx3)">&Sigma;</div>
+      <div class="tx"><b>Total</b></div>
+      <div class="val" style="color:var(--${a.total ? 'green' : 'tx2'})">${a.total ? '+' + a.total : '0'}</div></div>`);
+    html(`<h2 class="sec">Points</h2><div class="grp">${rows.join('')}</div>`);
+
+    const p = totalPts(), lv = levelOf(p);
+    const span = lv.next ? lv.next.min - lv.level.min : 1;
+    const fill = lv.next ? Math.round((p - lv.level.min) / span * 100) : 100;
+    html(`<div class="hero" style="margin-top:10px">
+      <div style="display:flex;align-items:baseline;justify-content:space-between;gap:10px">
+        <div class="ch" style="margin:0">${esc(lv.level.name)}</div>
+        <div style="font-size:17px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--blue)">
+          ${p.toLocaleString()}<span style="font-size:12px;color:var(--tx2);margin-left:3px">pts</span></div></div>
+      <div class="pbar" style="margin-top:9px"><i style="width:${fill}%"></i></div>
+      <div class="p" style="font-size:13px;margin-top:7px">${lv.next
+        ? (lv.next.min - p).toLocaleString() + ' points to ' + esc(lv.next.name)
+        : esc(lv.level.blurb)}</div></div>`);
+
+    if (Q.newBadges && Q.newBadges.length) {
+      html(`<h2 class="sec">${Q.newBadges.length === 1 ? 'Badge earned' : 'Badges earned'}</h2>
+        <div class="grp">${Q.newBadges.map(b => `<div class="row">
+          <div class="ic" style="--c:var(--fill2);font-size:17px">${b.icon}</div>
+          <div class="tx"><b>${esc(b.name)}</b><i>${esc(b.how)}</i></div></div>`).join('')}</div>`);
+    }
   }
 
   const wrong = Q.qs.map((q, i) => i).filter(i => Q.ans[i] !== Q.qs[i].c);
