@@ -749,7 +749,17 @@ VIEWS.home = function () {
         }).join('')}</div></div>`);
     }
 
+    /* Badges used to be checked only when a quiz finished, so a streak badge sat
+       unearned until the next quiz even though the streak was already there.
+       Re-check on the way past: the rules are idempotent and cheap. */
+    const justNow = checkBadges();
+    if (justNow.length) save();
     const earned = BADGES.filter(b => S.badges[b.id]);
+    if (justNow.length) {
+      html(`<div class="note b" style="margin-top:10px"><b>${justNow.length === 1
+        ? 'Badge earned: ' + esc(justNow[0].name)
+        : justNow.length + ' badges earned'}</b>${justNow.map(b => esc(b.how)).join('. ')}</div>`);
+    }
     if (earned.length) {
       html(`<h2 class="sec">Badges <span style="font-weight:400;color:var(--tx3)">${
         earned.length} of ${BADGES.length}</span></h2>
@@ -1391,8 +1401,11 @@ function startBalanced(per, mode, title) {
 }
 
 /** Questions previously answered wrong, worst first. */
+/* Everything that can be got wrong, not just the multiple-choice bank: a diagram
+   you pointed at wrongly belongs in the drill too, and until it could get there it
+   sat in the wrong-answer pile with no way out, holding up "No Loose Ends". */
 function mistakePool() {
-  const all = bank(SUBJECTS.map(x => x.code));
+  const all = bank(SUBJECTS.map(x => x.code)).concat(diagPool());
   return all.filter(q => (S.wrong[qKey(q)] || 0) > 0)
             .sort((a, b) => (S.wrong[qKey(b)] || 0) - (S.wrong[qKey(a)] || 0));
 }
@@ -2179,8 +2192,13 @@ function startCards(codes) {
 VIEWS.cardrun = function () {
   if (!CARD || !CARD.q.length) {
     navbar('Flashcards', '');
+    const got = checkBadges();            // a cards-only day can earn a streak badge
+    if (got.length) save();
     html(`<div class="empty"><div class="em">&#9989;</div><h3>Session complete</h3>
       <p>${CARD ? CARD.done : 0} cards reviewed.${CARD && CARD.again ? ' ' + CARD.again + ' marked Again will come back in ten minutes.' : ''}</p></div>`);
+    if (got.length) html(`<div class="note b"><b>${got.length === 1
+      ? 'Badge earned: ' + esc(got[0].name) : got.length + ' badges earned'}</b>${
+      got.map(b => esc(b.how)).join('. ')}</div>`);
     html(`<button class="btn" id="cd">Done</button>`);
     $('#cd').onclick = () => tab('cards');
     return;
