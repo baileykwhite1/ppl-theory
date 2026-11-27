@@ -226,6 +226,14 @@ function migrate(old) {
   Object.assign(s.read, old.read || {}); Object.assign(s.srs, old.srs || {});
   Object.assign(s.newToday, old.newToday || {}); Object.assign(s.best, old.best || {});
   Object.assign(s.wrong, old.wrong || {}); Object.assign(s.seen, old.seen || {});
+  /* The progress layer. These have to be named here: the catch-all below only
+     copies keys blank() does NOT already define, so anything added to blank()
+     and not copied here is silently dropped on import — which is the exact bug
+     the comment under that loop is about. */
+  Object.assign(s.pts, old.pts || {}); Object.assign(s.days, old.days || {});
+  Object.assign(s.qbest, old.qbest || {}); Object.assign(s.badges, old.badges || {});
+  Object.assign(s.passBonus, old.passBonus || {});
+  if (typeof old.fast === 'number') s.fast = old.fast;
   if (Array.isArray(old.flights)) s.flights = old.flights.slice();
   s.hist = old.hist || []; s.d1 = old.d1 || ''; s.d2 = old.d2 || '';
   // profile settings — these were silently dropped once, which lost the whole setup
