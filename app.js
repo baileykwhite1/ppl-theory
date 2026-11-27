@@ -377,7 +377,15 @@ const DAY = 864e5;
 const today = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d.getTime(); };
 const fmt = d => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
 const daysTo = d => Math.ceil((d - today()) / DAY);
-const todayKey = () => new Date().toISOString().slice(0, 10);
+/* Local calendar date, not the UTC one. toISOString() would key a BST evening to
+   the next day and, worse, disagree with a key taken from local midnight — which
+   is how the streak and the week chart are counted. One function for both. */
+const dayKey = t => {
+  const d = new Date(t);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0')
+    + '-' + String(d.getDate()).padStart(2, '0');
+};
+const todayKey = () => dayKey(Date.now());
 
 /** 18 months counted from the END of the calendar month of the first attempt. */
 function deadline18(iso) {
@@ -449,8 +457,6 @@ function bankPts(n) {
 }
 /** A day you did something, whether or not it paid. The streak counts these. */
 function markDay() { S.days[todayKey()] = 1; }
-
-const dayKey = t => new Date(t).toISOString().slice(0, 10);
 
 /** Consecutive days up to today (or yesterday, so an unstudied today is not a break). */
 function streak() {
@@ -1234,6 +1240,7 @@ function startQuiz(opt) {
   const qs = pickLeastSeen(pool, Math.min(opt.n, pool.length)).map(prep);
   Q = { qs: qs, at: 0, ans: new Array(qs.length).fill(-1), mode: opt.mode, title: opt.title,
         t0: Date.now(), codes: opt.codes, drill: !!opt.drill, typed: !!opt.typed, typedAns: {},
+        opt: opt,     // kept so "Try again" restarts the same KIND of quiz, pool and all
         /* base and speed are what the answers were worth; banked is what actually
            went in after each question's previous best was taken off. */
         award: { base: 0, speed: 0, banked: 0, pass: 0 } };
@@ -1505,10 +1512,15 @@ function timedRun() {
   QT.locked = false;
   navbar(Q.title, `<button id="qQuit" style="color:var(--blue)">End</button>`);
   $('#qQuit').onclick = () => {
+    /* Hold the clock while the sheet is up — it would be unfair to run it behind a
+       dialog — and give back exactly what was left if they decide to carry on. */
+    const rest = QT.t ? Math.max(0, QT.end - Date.now()) : 0;
     qtClear();
     askConfirm({ title: 'End this quiz?',
       body: 'Your answers so far will be scored, and any you have not reached count as blank.',
-      yes: 'End and score' }, finishQuiz);
+      yes: 'End and score' },
+      finishQuiz,
+      () => { if (rest && !QT.locked) qtStart(secs, rest); });
   };
 
   html(`<div class="qwrap">
@@ -1547,10 +1559,10 @@ function timedRun() {
   qtStart(secs);
 }
 
-function qtStart(secs) {
+function qtStart(secs, remainMs) {
   qtStop();
   QT.total = secs * 1000;
-  QT.end = Date.now() + QT.total;
+  QT.end = Date.now() + Math.min(QT.total, remainMs == null ? QT.total : remainMs);
   const row = $('#trow'), num = $('#tnum'), fill = $('#tfill'), lbl = $('#tlbl');
   const fg = row.querySelector('.tfg');
   let last = null;
@@ -1645,8 +1657,9 @@ function typedPad(n) {
       <div class="numu" id="numu">${n.unit ? esc(n.unit) : 'the number'}</div>
       <div class="pad" id="pad">
         ${[1,2,3,4,5,6,7,8,9].map(d => `<button data-k="${d}">${d}</button>`).join('')}
-        <button class="alt" data-k="del">&#9003;</button>
+        <button data-k=".">.</button>
         <button data-k="0">0</button>
+        <button class="alt" data-k="del">&#9003;</button>
         <button class="go" data-k="go" disabled>Check</button>
       </div></div>`;
 }
@@ -1663,7 +1676,8 @@ function bindTypedPad(secs) {
     const k = e.currentTarget.dataset.k;
     if (k === 'del') buf = buf.slice(0, -1);
     else if (k === 'go') return timedTyped(buf, secs);
-    else if (buf.length < 6) buf += (k === '.' ? '.' : k);
+    else if (k === '.') { if (buf.indexOf('.') < 0 && buf) buf += '.'; }   // one point, not leading
+    else if (buf.length < 6) buf += k;
     paint();
   });
   paint();
@@ -1883,7 +1897,8 @@ VIEWS.quizres = function () {
   $('#rv').onclick = () => go('quizreview', { only: wrong.length ? 'wrong' : 'all' });
   $('#ag').onclick = () => {
     stack.pop();
-    startQuiz({ codes: Q.codes, n: Q.qs.length, mode: Q.mode, title: Q.title });
+    // the original options, so Type the answer and Tap the diagram come back as themselves
+    startQuiz(Q.opt || { codes: Q.codes, n: Q.qs.length, mode: Q.mode, title: Q.title });
   };
   html(`<button class="btn grey" style="margin-top:10px" id="dn">Done</button>`);
   $('#dn').onclick = () => tab('quiz');
@@ -3390,7 +3405,7 @@ VIEWS.training = function () {
  * In-app confirmation. Never use window.confirm(): in several embedded browsers it
  * returns false without showing anything, which silently swallows the action.
  */
-function askConfirm(o, onYes) {
+function askConfirm(o, onYes, onNo) {
   const w = document.createElement('div');
   w.className = 'sheetwrap';
   w.innerHTML = `<div class="sheetbg"></div><div class="sheet">
@@ -3402,8 +3417,9 @@ function askConfirm(o, onYes) {
   document.body.appendChild(w);
   requestAnimationFrame(() => w.classList.add('in'));
   const close = () => { w.classList.remove('in'); setTimeout(() => w.remove(), 240); };
-  w.querySelector('[data-no]').onclick = close;
-  w.querySelector('.sheetbg').onclick = close;
+  const cancel = () => { close(); if (onNo) onNo(); };
+  w.querySelector('[data-no]').onclick = cancel;
+  w.querySelector('.sheetbg').onclick = cancel;
   w.querySelector('[data-yes]').onclick = () => { close(); onYes(); };
 }
 

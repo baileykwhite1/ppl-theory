@@ -842,7 +842,7 @@ figcaption b{color:var(--tx);font-weight:600}
 .pad button{font:inherit;font-size:21px;font-weight:600;padding:12px 0;border:0;
   border-radius:var(--r-sm);background:var(--fill);color:var(--tx)}
 .pad button:active{background:var(--fill2);transform:scale(.97)}
-.pad button.go{background:var(--blue);color:#fff;font-size:15px}
+.pad button.go{background:var(--blue);color:#fff;font-size:15px;grid-column:1/-1}
 .pad button:disabled{opacity:.4}
 .pad button.alt{font-size:17px}
 
@@ -855,9 +855,9 @@ figcaption b{color:var(--tx);font-weight:600}
    visible at once or you cannot choose between them. So it scales to fit instead of
    scrolling, and the type is set larger to survive being scaled down. */
 .qdg .dg{min-width:0}
-.qdg .dg text{font-size:17px}
-.qdg .dg text.s,.qdg .dg text.sb{font-size:16px}
-.qdg .dg text.b{font-size:18px}
+.qdg .dg text{font-size:15px}
+.qdg .dg text.s,.qdg .dg text.sb{font-size:14px}
+.qdg .dg text.b{font-size:16px}
 .qdg .swipe{display:none}
 .qdg text.hid{opacity:0}
 .qdg.done text.hid{opacity:1;transition:opacity .3s}
@@ -882,9 +882,11 @@ figcaption b{color:var(--tx);font-weight:600}
 @keyframes pfly{0%{opacity:0;transform:translateY(8px)}
   20%{opacity:1;transform:translateY(-2px)}70%{opacity:1;transform:translateY(-16px)}
   100%{opacity:0;transform:translateY(-32px)}}
+/* With motion off these must stay hidden, not freeze mid-animation: they are fixed
+   to the body, so a pinned 72px tick would sit over every view that follows. */
 @media (prefers-reduced-motion:reduce){
-  .bump,.qburst.go,.pfly.go{animation:none}
-  .qburst.go,.pfly.go{opacity:1}
+  .bump{animation:none}
+  .qburst,.pfly,.qburst.go,.pfly.go{animation:none;opacity:0}
 }
 
 /* score ring */

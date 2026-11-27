@@ -36,7 +36,7 @@ window.DIAGQ = [
 
   /* ---- Light signals: 640x304. Left column is the signal, the two meaning
      columns start at x=252 and are hidden until the question is answered. ---- */
-  { d: 'lightsignals', code: '010', hideX: 252,
+  { d: 'lightsignals', code: '010', hideX: 252, hideY: 250,
     q: 'You are in flight. Tap the signal that means <b>aerodrome unsafe, do not land</b>.',
     regions: [
       { id: 'sg', x: 12, y: 27,  w: 238, h: 34 },
@@ -50,7 +50,7 @@ window.DIAGQ = [
     why: 'A series of red flashes to an aircraft in flight means the aerodrome is unsafe and you must not land. A <i>steady</i> red tells you to give way and keep circling.',
     ref: 'Aerodrome light signals' },
 
-  { d: 'lightsignals', code: '010', hideX: 252,
+  { d: 'lightsignals', code: '010', hideX: 252, hideY: 250,
     q: 'You are in flight. Tap the signal that means <b>give way to other aircraft and continue circling</b>.',
     regions: [
       { id: 'sg', x: 12, y: 27,  w: 238, h: 34 },
@@ -64,7 +64,7 @@ window.DIAGQ = [
     why: 'Steady red in flight: give way and continue circling. On the ground the same signal means stop.',
     ref: 'Aerodrome light signals' },
 
-  { d: 'lightsignals', code: '010', hideX: 252,
+  { d: 'lightsignals', code: '010', hideX: 252, hideY: 250,
     q: 'You are on the ground. Tap the signal that means <b>cleared to taxi</b>.',
     regions: [
       { id: 'sg', x: 12, y: 27,  w: 238, h: 34 },
@@ -78,14 +78,14 @@ window.DIAGQ = [
     why: 'Green flashes on the ground means cleared to taxi. The same signal in flight means return for landing.',
     ref: 'Aerodrome light signals' },
 
-  { d: 'lightsignals', code: '010', hideX: 252,
+  { d: 'lightsignals', code: '010', hideX: 252, hideY: 250,
     q: 'Tap the signal that means <b>do not land for the time being</b>, whatever you were told before.',
     regions: [
       { id: 'sg', x: 12, y: 27,  w: 238, h: 34 },
       { id: 'sr', x: 12, y: 61,  w: 238, h: 34 },
       { id: 'fg', x: 12, y: 95,  w: 238, h: 34 },
       { id: 'fr', x: 12, y: 129, w: 238, h: 34 },
-      { id: 'fw', x: 12, y: 163, w: 238, h: 43 },
+      { id: 'fw', x: 12, y: 163, w: 238, h: 34 },
       { id: 'py', x: 12, y: 197, w: 238, h: 43 }
     ],
     c: 'py',
