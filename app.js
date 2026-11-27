@@ -444,7 +444,10 @@ const LEVELS = [
 /* 486 questions at 20 each, plus nine 50-point passes, is 10,170 if every single
    one is answered correctly and instantly. Realistically nearer 7,700, which is
    why the top rung sits at 7,500 and flashcards carry you over it. */
-const totalPts = () => Object.keys(S.pts).reduce((a, k) => a + (S.pts[k] || 0), 0);
+/* These three take an optional state so another profile can be read without
+   swapping the global S out from under everything that writes to it. */
+const totalPts = st => { const d = (st || S).pts || {};
+  return Object.keys(d).reduce((a, k) => a + (d[k] || 0), 0); };
 
 function levelOf(p) {
   let i = 0;
@@ -463,19 +466,21 @@ function bankPts(n) {
 function markDay() { S.days[todayKey()] = 1; }
 
 /** Consecutive days up to today (or yesterday, so an unstudied today is not a break). */
-function streak() {
+function streak(st) {
+  const d = (st || S).days || {};
   let n = 0, t = today();
-  if (!S.days[dayKey(t)]) t -= DAY;          // today still to come — count back from yesterday
-  while (S.days[dayKey(t)]) { n++; t -= DAY; }
+  if (!d[dayKey(t)]) t -= DAY;              // today still to come — count back from yesterday
+  while (d[dayKey(t)]) { n++; t -= DAY; }
   return n;
 }
 
 /** Points for the last 7 days, oldest first, for the home chart. */
-function weekPts() {
+function weekPts(st) {
+  const pts = (st || S).pts || {};
   const out = [], t = today();
   for (let i = 6; i >= 0; i--) {
     const d = t - i * DAY;
-    out.push({ d: d, p: S.pts[dayKey(d)] || 0 });
+    out.push({ d: d, p: pts[dayKey(d)] || 0 });
   }
   return out;
 }
@@ -526,6 +531,22 @@ function awardPass(code, n) {
   if (n < POINTS.passMinQ || S.passBonus[code]) return 0;
   S.passBonus[code] = todayKey();
   return bankPts(POINTS.passBonus);
+}
+
+/**
+ * Everyone's standing, read straight off each saved profile. Nothing here writes,
+ * and the active profile is read from S so it includes anything not yet flushed.
+ */
+function allStandings() {
+  return P.list.map(pr => {
+    const st = pr.id === P.active ? S : readJSON(dataKey(pr.id), blank());
+    const pts = totalPts(st);
+    return { id: pr.id, name: pr.name, me: pr.id === P.active,
+             pts: pts, level: levelOf(pts).level, streak: streak(st),
+             week: weekPts(st).reduce((a, d) => a + d.p, 0),
+             badges: Object.keys(st.badges || {}).length,
+             passed: SUBJECTS.filter(x => ((st.subj || {})[x.code] || {}).st === 'passed').length };
+  }).sort((a, b) => b.pts - a.pts);
 }
 
 const BADGES = [
@@ -760,6 +781,19 @@ VIEWS.home = function () {
         ? 'Badge earned: ' + esc(justNow[0].name)
         : justNow.length + ' badges earned'}</b>${justNow.map(b => esc(b.how)).join('. ')}</div>`);
     }
+    /* The one leaderboard that works without a server: the profiles on this
+       device. Only worth drawing once there is someone to compare with. */
+    if (P.list.length >= 2) {
+      const st = allStandings();
+      html('<h2 class="sec">Between you</h2><div class="grp">' + st.map((e, i) =>
+        `<button class="row" data-vs="1">
+          <div class="ic" style="--c:var(--${e.me ? 'blue' : 'tx3'})">${i + 1}</div>
+          <div class="tx"><b>${esc(e.name)}${e.me ? ' &middot; you' : ''}</b>
+            <i>${esc(e.level.name)}${e.streak ? ' &middot; ' + e.streak + ' day streak' : ''}</i></div>
+          <div class="val">${e.pts.toLocaleString()}</div></button>`).join('') + '</div>');
+      bind('[data-vs]', () => go('versus'));
+    }
+
     if (earned.length) {
       html(`<h2 class="sec">Badges <span style="font-weight:400;color:var(--tx3)">${
         earned.length} of ${BADGES.length}</span></h2>
@@ -900,6 +934,40 @@ VIEWS.home = function () {
 
   html(`<div class="foot">Personal revision aid — not a CAA publication.<br>
     Confirm anything that matters with your ATO/DTO, Ground Examiner or the CAA.</div>`);
+};
+
+/* Two people revising on one device. Everything here is read from the saved
+   profiles and nothing is written, so looking at someone else's standing cannot
+   disturb their progress. */
+VIEWS.versus = function () {
+  navbar('Between you', '');
+  const st = allStandings();
+  const top = Math.max.apply(null, st.map(e => e.pts).concat([1]));
+
+  html(`<div class="hd" style="padding-top:12px"><h1 class="vt">How you compare</h1>
+    <div class="sub">Points, streaks and exams for every profile on this device.
+    Nobody else can see this — it never leaves the phone.</div></div>`);
+
+  html('<div class="grp">' + st.map((e, i) => `<div class="row">
+      <div class="ic" style="--c:var(--${e.me ? 'blue' : 'tx3'})">${i + 1}</div>
+      <div class="tx"><b>${esc(e.name)}${e.me ? ' &middot; you' : ''}</b>
+        <i>${esc(e.level.name)}</i>
+        <div class="pbar" style="margin-top:7px"><i style="width:${Math.round(e.pts / top * 100)}%;
+          background:var(--${e.me ? 'blue' : 'tx3'})"></i></div></div>
+      <div class="val">${e.pts.toLocaleString()}</div></div>`).join('') + '</div>');
+
+  const col = (lab, pick, fmtv) => `<h2 class="sec">${lab}</h2><div class="grp">`
+    + st.slice().sort((a, b) => pick(b) - pick(a)).map(e => `<div class="row">
+        <div class="tx"><b>${esc(e.name)}${e.me ? ' &middot; you' : ''}</b></div>
+        <div class="val">${fmtv(pick(e))}</div></div>`).join('') + '</div>';
+
+  html(col('This week', e => e.week, v => v.toLocaleString() + ' pts'));
+  html(col('Streak', e => e.streak, v => v ? '&#128293; ' + v + (v === 1 ? ' day' : ' days') : '—'));
+  html(col('Badges', e => e.badges, v => v + ' of ' + BADGES.length));
+  html(col('Exams passed', e => e.passed, v => v + ' of 9'));
+
+  html(`<div class="foot">Points measure how much revision you have done, not how
+    much you know. Somebody can be ahead here and less ready than you.</div>`);
 };
 
 /* The honest limits. An app that only ever tells you how well you are doing is the
