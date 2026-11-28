@@ -266,6 +266,7 @@ let QCLK = null;          // exam-mode clock interval
 function save() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(flush, 120);
+  if (typeof syncSoon === 'function') syncSoon();   // defined later in the file
 }
 function flush() { clearTimeout(saveTimer); if (P.active) writeJSON(dataKey(P.active), S); }
 function saveProfiles() { writeJSON(PKEY, P); }
@@ -4082,6 +4083,127 @@ VIEWS.books = function () {
     learning objective to the chapter covering it, linked from the Air Pilot’s Manual product pages.</div>`);
 };
 
+let SYNCLIST = [];     // what the server is holding, between listing it and picking one
+
+/** Pick which stored profile to pull. Pulling only loads it into the review screen. */
+VIEWS.restore = function () {
+  navbar('Restore', '');
+  html(`<div class="hd" style="padding-top:12px"><h1 class="vt">On the server</h1>
+    <div class="sub">Choosing one shows you what it contains before anything on this
+    device is touched.</div></div>`);
+
+  html('<div class="grp">' + SYNCLIST.map(e => {
+    const d = new Date(e.updated);
+    return `<button class="row" data-pull="${esc(e.name)}">
+      <div class="ic" style="--c:var(--blue)">&#8681;</div>
+      <div class="tx"><b>${esc(e.name)}</b><i>${esc(fmt(d))} at ${pad(d.getHours(), 2)}:${pad(d.getMinutes(), 2)}
+        &middot; ${e.versions} version${e.versions === 1 ? '' : 's'} kept
+        &middot; ${e.bytes < 1024 ? e.bytes + ' bytes' : Math.round(e.bytes / 1024) + ' KB'}</i></div>
+      <div class="chev">&#8250;</div></button>`;
+  }).join('') + '</div>');
+
+  bind('[data-pull]', e => {
+    const name = e.currentTarget.dataset.pull;
+    syncFetch('/p/' + encodeURIComponent(name)).then(r => {
+      if (!r.ok) throw new Error('the server replied ' + r.status);
+      return r.json();
+    }).then(j => {
+      const d = j && j.data ? j.data : j;
+      if (!looksLikeProgress(d)) throw new Error('that does not look like progress');
+      IMPORTING = { kind: 'profile', name: j.name || name, data: d,
+                    exported: j.exported, settings: j.settings };
+      go('importfile');
+    }).catch(err => alertish('Could not restore — ' + err.message + '.'));
+  });
+
+  html(`<div class="foot">Restoring adds a profile or replaces one you choose. It never
+    merges, so the newer of the two is the one to keep.</div>`);
+};
+
+/* ==================== backup to a machine you own ====================
+   Progress lives in one browser on one device, and a lost phone takes 450 cards
+   of scheduling with it. This copies it to a server you run.
+
+   Pushing is automatic and silent; restoring is never. A restore goes through
+   the same review screen as importing a file, so nothing is overwritten until
+   you have seen what you would be overwriting it with. */
+
+const syncCfg = () => (P.sync = Object.assign({ url: '', token: '', last: 0, auto: true }, P.sync));
+const syncOn = () => { const c = syncCfg(); return !!(c.url && c.token); };
+const syncBase = () => syncCfg().url.replace(/\/+$/, '');
+
+/**
+ * The one failure worth explaining up front: this page is served over HTTPS, and
+ * no browser will let an HTTPS page talk to a plain http:// host. Pointing it at
+ * a LAN address does not warn you, it just never connects.
+ */
+function syncUrlProblem(url) {
+  if (!url) return '';
+  let u;
+  try { u = new URL(url); } catch (e) { return 'That is not a complete address — include https:// at the front.'; }
+  if (!/^https?:$/.test(u.protocol)) return 'The address has to start with http:// or https://.';
+  const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(u.hostname);
+  if (location.protocol === 'https:' && u.protocol === 'http:' && !local) {
+    return 'This page is served over HTTPS, and a browser will not let it reach a plain '
+      + 'http:// address — it will fail silently. Put the server behind Tailscale '
+      + '(<code>tailscale serve</code>) or a Cloudflare tunnel to get an https:// address. '
+      + 'Neither opens a port on your router.';
+  }
+  return '';
+}
+
+function syncFetch(path, opt) {
+  opt = opt || {};
+  const headers = Object.assign({ Authorization: 'Bearer ' + syncCfg().token }, opt.headers || {});
+  return fetch(syncBase() + path, Object.assign({}, opt, { headers: headers, cache: 'no-store' }));
+}
+
+/** The same shape Export writes, so a restore and an imported file are one path. */
+function syncDoc(id) {
+  const pr = P.list.find(x => x.id === id) || { name: 'Profile' };
+  return { app: 'ppl-theory', kind: 'profile', name: pr.name,
+           exported: new Date().toISOString(),
+           settings: { theme: P.theme, cwKey: P.cwKey || '' },
+           data: id === P.active ? S : readJSON(dataKey(id), blank()) };
+}
+
+/** Push the active profile. Silent unless asked: a backup must never interrupt revision. */
+function syncPush(loud) {
+  if (!syncOn()) return Promise.resolve(false);
+  const pr = P.list.find(x => x.id === P.active);
+  if (!pr) return Promise.resolve(false);
+  flush();
+  return syncFetch('/p/' + encodeURIComponent(pr.name), {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(syncDoc(P.active))
+  }).then(r => {
+    if (!r.ok) throw new Error('the server replied ' + r.status);
+    syncCfg().last = Date.now();
+    saveProfiles();
+    if (loud) alertish('Backed up ' + pr.name + '.');
+    return true;
+  }).catch(e => {
+    if (loud) alertish('Backup failed — ' + e.message + '.');
+    return false;
+  });
+}
+
+let syncTimer = null;
+/** Called on every save; coalesces a burst of answers into one push. */
+function syncSoon() {
+  if (!syncOn() || !syncCfg().auto) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => syncPush(false), 15000);
+}
+// and once more on the way out, since a phone can be locked mid-countdown
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden' && syncOn() && syncCfg().auto) {
+    clearTimeout(syncTimer);
+    syncPush(false);
+  }
+});
+
 VIEWS.sources = function () {
   navbar('Sources', '');
   html(`<div class="hd" style="padding-top:14px"><h1 class="vt">Sources</h1>
@@ -4156,8 +4278,7 @@ VIEWS.sources = function () {
     <div class="brow" style="margin-top:12px">
       <button class="btn sec" id="exp">Export ${esc(activeName())}</button>
       <button class="btn sec" id="imp">Import a file</button></div>
-    ${P.list.length > 1 ? `<button class="btn sec sm" style="margin-top:10px" id="expAll">Back up all ${P.list.length} profiles</button>` : ''}
-    <button class="btn dgr sm" style="margin-top:10px" id="wipe">Erase this profile’s progress</button>`);
+    ${P.list.length > 1 ? `<button class="btn sec sm" style="margin-top:10px" id="expAll">Back up all ${P.list.length} profiles</button>` : ''}`);
 
   $('#exp').onclick = exportProfile;
 
@@ -4170,6 +4291,67 @@ VIEWS.sources = function () {
   };
 
   $('#imp').onclick = pickImportFile;
+
+  // ---- backup to your own server
+  {
+    const c = syncCfg();
+    const when = c.last ? new Date(c.last) : null;
+    const warn = syncUrlProblem(c.url);
+    html(`<h2 class="sec">Back up to your own server</h2>
+      <div class="note"><b>Optional, and nothing leaves the device without it</b>
+        Point this at a small service on a machine you own and the active profile is copied there
+        whenever it changes. Run <code>tools/sync-server.py</code> from this repository; it keeps
+        the last 40 versions of each profile, so a bad push does not destroy yesterday.</div>
+      ${warn ? `<div class="note o" style="margin-top:10px"><b>This address will not work</b>${warn}</div>` : ''}
+      <div class="card" style="margin-top:12px">
+        <div class="fld"><label class="f" for="syncUrl">Server address</label>
+          <input type="url" id="syncUrl" class="ti" placeholder="https://ppl.example.ts.net"
+            value="${esc(c.url)}" autocomplete="off" spellcheck="false"></div>
+        <div class="fld" style="margin-top:10px"><label class="f" for="syncTok">Shared token</label>
+          <input type="password" id="syncTok" class="ti" placeholder="from PPL_SYNC_TOKEN"
+            value="${esc(c.token)}" autocomplete="off"></div>
+        <label class="row" style="padding-left:0;padding-right:0;margin-top:4px">
+          <div class="tx"><b>Back up automatically</b><i>A few seconds after you stop working</i></div>
+          <input type="checkbox" id="syncAuto" ${c.auto ? 'checked' : ''}></label>
+        <div class="brow" style="margin-top:12px">
+          <button class="btn sec sm" id="syncSave">Save</button>
+          <button class="btn sec sm" id="syncNow"${syncOn() ? '' : ' disabled'}>Back up now</button>
+        </div>
+        <button class="btn grey sm" style="margin-top:10px" id="syncGet"${syncOn() ? '' : ' disabled'}>
+          Restore from the server</button>
+        <div class="tiny" style="margin-top:10px">${c.last
+          ? 'Last backed up ' + esc(fmt(when)) + ' at '
+            + pad(when.getHours(), 2) + ':' + pad(when.getMinutes(), 2) + '.'
+          : 'Not backed up yet.'}</div>
+      </div>`);
+
+    $('#syncSave').onclick = () => {
+      const u = $('#syncUrl').value.trim(), t = $('#syncTok').value.trim();
+      const problem = syncUrlProblem(u);
+      Object.assign(syncCfg(), { url: u, token: t, auto: $('#syncAuto').checked });
+      saveProfiles();
+      render();
+      alertish(problem ? 'Saved, but that address will not work — see the warning.'
+                       : u && t ? 'Saved.' : 'Saved. Fill in both boxes to switch it on.');
+    };
+    $('#syncAuto').onchange = () => { syncCfg().auto = $('#syncAuto').checked; saveProfiles(); };
+    if ($('#syncNow')) $('#syncNow').onclick = () => syncPush(true);
+
+    if ($('#syncGet')) $('#syncGet').onclick = () => {
+      syncFetch('/p').then(r => {
+        if (!r.ok) throw new Error('the server replied ' + r.status);
+        return r.json();
+      }).then(j => {
+        const list = (j && j.profiles) || [];
+        if (!list.length) { alertish('Nothing stored on the server yet.'); return; }
+        SYNCLIST = list;
+        go('restore');
+      }).catch(e => alertish('Could not reach the server — ' + e.message + '.'));
+    };
+  }
+
+  // last, and on its own: the only control here that destroys anything
+  html(`<button class="btn dgr sm" style="margin-top:22px" id="wipe">Erase this profile’s progress</button>`);
   $('#wipe').onclick = () => askConfirm({
     title: 'Erase ' + activeName() + '\u2019s progress?',
     body: 'Articles, objectives, exam record, quiz history and flashcards are all cleared. '

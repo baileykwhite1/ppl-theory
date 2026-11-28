@@ -28,7 +28,12 @@ class H(http.server.SimpleHTTPRequestHandler):
         self.wfile.write(b'ok')
 
 port = int(sys.argv[1]) if len(sys.argv) > 1 else 8791
-socketserver.TCPServer.allow_reuse_address = True
-with socketserver.TCPServer(('', port), H) as httpd:
+# Threaded: the app pulls 15 scripts on every load and a single-threaded server
+# drops connections under that, which looks exactly like a broken build.
+class Server(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+with Server(('', port), H) as httpd:
     print('serving on', port)
     httpd.serve_forever()
